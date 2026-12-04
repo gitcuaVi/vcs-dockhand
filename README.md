@@ -21,4 +21,11 @@ Hai stack riêng:
 
 Nginx công bố cổng 8182 (domain API trỏ vào đây). micti công bố 3001 (sự kiện cuộc gọi) và 3002 (giám sát), cả hai dùng WebSocket.
 
-Sau lần chạy đầu: tạo bảng CTI bằng migration của cti-backend, và nạp bảng `groups`, `group_hotline` vào DB của micti.
+Sau lần chạy đầu (đã thử: tạo đủ 30 bảng trong `cti_tplus`):
+
+```
+docker exec -u www-data vcs-cti-backend php artisan migrate --force
+```
+
+Rồi nạp bảng `groups`, `group_hotline` (lấy từ Mitek) vào DB `contact_popup_prod` của micti. DB này đã được tạo sẵn nhưng trống.
+
