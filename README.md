@@ -11,3 +11,14 @@ Repo này chứa các dịch vụ backend. App giao diện (Softphone, Full Page
 Mỗi thư mục có `.env.example`. Sao chép thành `.env` và điền giá trị thật trên máy chủ. Không commit `.env`.
 
 Chưa gồm bộ WebRTC (miwebrtc, db_miwebrtc, rtpengine); cần bổ sung để gọi/nghe bằng softphone trên trình duyệt.
+
+## Triển khai trên Dockhand
+
+Hai stack riêng:
+
+1. **Tổng đài**: `voicecall_vcs/docker-compose.yml` (network host, privileged). Triển khai trước. Cần `.env` theo `voicecall_vcs/.env.example`.
+2. **Dịch vụ CTI**: `docker-compose.yml` ở thư mục gốc (MariaDB, cti-backend, nginx-cti, micti). Điền biến theo `.env.example`.
+
+Nginx công bố cổng 8182 (domain API trỏ vào đây). micti công bố 3001 (sự kiện cuộc gọi) và 3002 (giám sát), cả hai dùng WebSocket.
+
+Sau lần chạy đầu: tạo bảng CTI bằng migration của cti-backend, và nạp bảng `groups`, `group_hotline` vào DB của micti.
