@@ -78,7 +78,7 @@ elif [ -f /defaults/etc/asterisk.tar.gz ] && [ ! -f /etc/asterisk/asterisk.conf 
 fi
 
 # Non-destructive seeding of custom dialplan files (never overwrites host edits/audits)
-for dialplan_file in extensions_custom.conf extensions_override_freepbx.conf; do
+for dialplan_file in extensions_custom.conf extensions_override_freepbx.conf confbridge_custom.conf; do
     if [ ! -s "/etc/asterisk/${dialplan_file}" ] && [ -s "/defaults/etc/asterisk_custom/${dialplan_file}" ]; then
         echo "[Auto-Init] Seeding /etc/asterisk/${dialplan_file} from image defaults..."
         cp "/defaults/etc/asterisk_custom/${dialplan_file}" "/etc/asterisk/${dialplan_file}"
@@ -86,6 +86,38 @@ for dialplan_file in extensions_custom.conf extensions_override_freepbx.conf; do
         chmod 664 "/etc/asterisk/${dialplan_file}" 2>/dev/null || true
     fi
 done
+
+# ConfBridge: make sure confbridge.conf loads confbridge_custom.conf (conference / supervisor listen profiles)
+touch /etc/asterisk/confbridge.conf
+grep -qE '^[[:space:]]*#include[[:space:]]+confbridge_custom\.conf' /etc/asterisk/confbridge.conf \
+    || echo '#include confbridge_custom.conf' >> /etc/asterisk/confbridge.conf
+
+# NAT settings for PJSIP, rendered from env on every start (file is ours: marker line below).
+# PBX_EXTERNAL_IP: public IP seen by phones / trunks. PBX_LOCAL_NETS: comma separated CIDRs that are NOT NATed.
+NAT_CONF=/etc/asterisk/pjsip.transports_custom_post.conf
+NAT_MARKER="; managed-by-start.sh (PBX_EXTERNAL_IP / PBX_LOCAL_NETS)"
+if [ -n "${PBX_EXTERNAL_IP:-}" ]; then
+    if [ ! -s "$NAT_CONF" ] || head -n 1 "$NAT_CONF" | grep -qF "$NAT_MARKER"; then
+        {
+            echo "$NAT_MARKER"
+            for transport in 0.0.0.0-udp 0.0.0.0-tcp; do
+                echo "[${transport}](+)"
+                echo "external_media_address=${PBX_EXTERNAL_IP}"
+                echo "external_signaling_address=${PBX_EXTERNAL_IP}"
+                echo "${PBX_LOCAL_NETS:-}" | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -v '^$' | sed 's/^/local_net=/'
+                echo
+            done
+        } > "$NAT_CONF"
+        chown asterisk:asterisk "$NAT_CONF" 2>/dev/null || true
+        chmod 664 "$NAT_CONF" 2>/dev/null || true
+        echo "[Init] Wrote $NAT_CONF (external IP ${PBX_EXTERNAL_IP})"
+    else
+        echo "[WARNING] $NAT_CONF was edited by hand; PBX_EXTERNAL_IP ignored."
+    fi
+elif [ -s "$NAT_CONF" ] && head -n 1 "$NAT_CONF" | grep -qF "$NAT_MARKER"; then
+    : > "$NAT_CONF"
+    echo "[Init] PBX_EXTERNAL_IP is empty: cleared generated $NAT_CONF"
+fi
 
 # Ensure modules.conf exists and enforces cdr_csv.so + cdr_custom.so
 if [ ! -s /etc/asterisk/modules.conf ]; then

@@ -23,6 +23,8 @@ services:
       - SIP_PORT=${SIP_PORT:-5160}
       - RTP_START=${RTP_START:-10000}
       - RTP_END=${RTP_END:-20000}
+      - PBX_EXTERNAL_IP=${PBX_EXTERNAL_IP:-}
+      - PBX_LOCAL_NETS=${PBX_LOCAL_NETS:-}
     volumes:
       # Persistent Asterisk, FreePBX, MariaDB (local asterisk + asteriskcdrdb) & Web directories
       - ${DATA_DIR:-/data/voicecall}/var/lib/asterisk:/var/lib/asterisk

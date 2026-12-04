@@ -410,6 +410,7 @@ RUN cat /proc/sys/kernel/random/uuid | tr -d '-' > /etc/machine-id \
 # Bake custom dialplan templates into the image (preserved on host volumes during first init)
 COPY config/asterisk/extensions_custom.conf /defaults/etc/asterisk_custom/extensions_custom.conf
 COPY config/asterisk/extensions_override_freepbx.conf /defaults/etc/asterisk_custom/extensions_override_freepbx.conf
+COPY config/asterisk/confbridge_custom.conf /defaults/etc/asterisk_custom/confbridge_custom.conf
 
 RUN chown -R asterisk:asterisk /etc/asterisk /var/log/asterisk \
     && chmod 644 /etc/asterisk/* 2>/dev/null || true \
