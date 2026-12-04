@@ -1,0 +1,104 @@
+#!/bin/bash
+# ==============================================================================
+# VoiceCall Dynamic Environment & Port Synchronizer
+# Synchronizes FreePBX, Asterisk, MariaDB, and Apache ports with /etc/voicecall.env
+# ==============================================================================
+
+# 1. Load persisted container environment configuration if available
+if [ -f /etc/voicecall.env ]; then
+    # shellcheck disable=SC1091
+    source /etc/voicecall.env
+fi
+
+# 2. Resolve ports with standard defaults
+HTTP_PORT=${HTTP_PORT:-80}
+HTTPS_PORT=${HTTPS_PORT:-443}
+RECORDING_PORT=${RECORDING_PORT:-881}
+DB_PORT=${DB_PORT:-3306}
+AMI_PORT=${AMI_PORT:-5038}
+PJSIP_PORT=${PJSIP_PORT:-5060}
+SIP_PORT=${SIP_PORT:-5160}
+RTP_START=${RTP_START:-10000}
+RTP_END=${RTP_END:-20000}
+
+echo "[VoiceCall-Sync] Enforcing active environment ports:"
+echo "  HTTP: $HTTP_PORT | RECORDING: $RECORDING_PORT | DB: $DB_PORT | AMI: $AMI_PORT | PJSIP: $PJSIP_PORT | SIP: $SIP_PORT"
+
+# 3. Synchronize local MariaDB FreePBX database ports & settings
+if mysql -u root asterisk -e "SELECT 1;" >/dev/null 2>&1; then
+    mysql -u root asterisk -e "
+    INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('udpport-0.0.0.0', '${PJSIP_PORT}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${PJSIP_PORT}';
+    INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('tcpport-0.0.0.0', '${PJSIP_PORT}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${PJSIP_PORT}';
+    INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('tlsport-0.0.0.0', '${SIP_PORT}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${SIP_PORT}';
+    INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('rtpstart', '${RTP_START}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${RTP_START}';
+    INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('rtpend', '${RTP_END}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${RTP_END}';
+    INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('bindport', 1, 0, '${SIP_PORT}') ON DUPLICATE KEY UPDATE data='${SIP_PORT}';
+    INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpstart', 1, 0, '${RTP_START}') ON DUPLICATE KEY UPDATE data='${RTP_START}';
+    INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpend', 1, 0, '${RTP_END}') ON DUPLICATE KEY UPDATE data='${RTP_END}';
+    UPDATE freepbx_settings SET value = '${AMI_PORT}' WHERE keyword = 'ASTMANAGERPORT';
+    UPDATE freepbx_settings SET value = '127.0.0.1' WHERE keyword = 'ASTMANAGERHOST';
+    UPDATE freepbx_settings SET value = '22.11.0' WHERE keyword = 'FORCED_ASTVERSION';
+    " 2>/dev/null || true
+fi
+
+# 4. Synchronize FreePBX bootstrap configuration
+if [ -f /etc/freepbx.conf ]; then
+    sed -i "s/\$amp_conf\[\"AMPDBPORT\"\] = .*/\$amp_conf\[\"AMPDBPORT\"\] = \"${DB_PORT}\";/g" /etc/freepbx.conf
+    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"127.0.0.1\";/g" /etc/freepbx.conf
+fi
+
+# 5. Synchronize Asterisk Manager (AMI) port & amportal.conf
+if [ -f /etc/asterisk/manager.conf ]; then
+    sed -i "s/^port\s*=.*/port = ${AMI_PORT}/g" /etc/asterisk/manager.conf
+fi
+if [ -f /etc/amportal.conf ]; then
+    sed -i "s/^ASTMANAGERPORT=.*/ASTMANAGERPORT=${AMI_PORT}/g" /etc/amportal.conf
+    sed -i "s/^ASTMANAGERHOST=.*/ASTMANAGERHOST=127.0.0.1/g" /etc/amportal.conf
+    if grep -q "^FORCED_ASTVERSION=" /etc/amportal.conf; then
+        sed -i "s/FORCED_ASTVERSION=.*/FORCED_ASTVERSION=22.11.0/g" /etc/amportal.conf
+    else
+        echo "FORCED_ASTVERSION=22.11.0" >> /etc/amportal.conf
+    fi
+fi
+
+# 6. Synchronize Asterisk RTP Range
+if [ -f /etc/asterisk/rtp.conf ]; then
+    sed -i "s/^rtpstart=.*/rtpstart=${RTP_START}/g" /etc/asterisk/rtp.conf
+    sed -i "s/^rtpend=.*/rtpend=${RTP_END}/g" /etc/asterisk/rtp.conf
+fi
+
+# 7. Synchronize Apache listening ports (Web Admin + Static Recordings)
+{
+    echo "Listen ${HTTP_PORT}"
+    if [ -n "${RECORDING_PORT}" ] && [ "${RECORDING_PORT}" != "${HTTP_PORT}" ]; then
+        echo "Listen ${RECORDING_PORT}"
+    fi
+} > /etc/apache2/ports.conf
+
+# 8. Sanitize Windows CRLF & execute permission on hook scripts
+if [ -f /opt/pre_reload.sh ]; then
+    sed -i "s/\r$//" /opt/pre_reload.sh 2>/dev/null || true
+    chmod +x /opt/pre_reload.sh 2>/dev/null || true
+fi
+
+# 9. Enforce strict OpenSSH permissions and symlink integrity
+[ ! -e /home/asterisk ] && ln -s /var/lib/asterisk /home/asterisk 2>/dev/null || true
+chmod 700 /var/lib/asterisk/.ssh 2>/dev/null || true
+chmod 600 /var/lib/asterisk/.ssh/authorized_keys 2>/dev/null || true
+chmod 600 /var/lib/asterisk/.ssh/id_* 2>/dev/null || true
+chmod 644 /var/lib/asterisk/.ssh/id_*.pub 2>/dev/null || true
+chown -R asterisk:asterisk /var/lib/asterisk/.ssh 2>/dev/null || true
+
+# 10. Auto-resolve pending module upgrades/downgrades in safe dependency order
+if command -v fwconsole >/dev/null 2>&1; then
+    if fwconsole ma list 2>/dev/null | grep -qiE "Pending (upgrade|downgrade)|Disabled"; then
+        echo "[VoiceCall-Sync] Detected modules pending upgrade/downgrade. Resolving foundational modules first..."
+        fwconsole ma install framework --skipchown >/dev/null 2>&1 || true
+        fwconsole ma install userman --skipchown >/dev/null 2>&1 || true
+        fwconsole ma enable framework userman >/dev/null 2>&1 || true
+        fwconsole ma upgradeall >/dev/null 2>&1 || true
+    fi
+    fwconsole ma enableall >/dev/null 2>&1 || true
+fi
+
+echo "[VoiceCall-Sync] Environment synchronization completed successfully."

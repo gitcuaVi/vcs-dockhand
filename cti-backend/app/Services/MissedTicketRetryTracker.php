@@ -1,0 +1,144 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services;
+
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Thử lại tạo Ticket cuộc gọi nhỡ khi Freshdesk lỗi và ghi log cảnh báo riêng (kênh missed_ticket_alerts).
+ *
+ * - Lần đầu lỗi: ghi WARNING "lần 1/6", lệnh calls:sync-missed-tickets thử lại sau.
+ * - Thử lại tối đa MAX_RETRIES lần, mỗi lần cách lần trước ít nhất RETRY_INTERVAL_SECONDS (~25 phút cho 5 lần).
+ * - Thử lại được: ghi INFO "đã tạo được Ticket #X sau N lần".
+ * - Hết lượt: ghi ERROR "CẦN TẠO TICKET THỦ CÔNG" một lần duy nhất.
+ * - Chỉ xét cuộc nhỡ trong LOOKBACK_SECONDS gần nhất (không thử lại hàng loạt cuộc cũ).
+ *
+ * Số lần thử lưu cache (mất khi tạo lại container): khi đó cuộc đang dở được tính lại từ lần 1, không bị bỏ sót.
+ */
+final class MissedTicketRetryTracker
+{
+    public const MAX_RETRIES = 5;
+
+    public const RETRY_INTERVAL_SECONDS = 300;
+
+    public const LOOKBACK_SECONDS = 7200;
+
+    public const LOG_CHANNEL = 'missed_ticket_alerts';
+
+    private const CACHE_PREFIX = 'missed_ticket_retry:';
+
+    private const CACHE_TTL_SECONDS = 10800;
+
+    /** Tổng số lần được tạo (lần đầu + số lần thử lại) */
+    public static function maxAttempts(): int
+    {
+        return 1 + self::MAX_RETRIES;
+    }
+
+    /**
+     * Đến lượt thử lại chưa: còn lượt và đã cách lần trước đủ khoảng chờ
+     */
+    public static function isDue(int $attempts, int $lastAttemptTs, int $now): bool
+    {
+        return $attempts < self::maxAttempts() && ($now - $lastAttemptTs) >= self::RETRY_INTERVAL_SECONDS;
+    }
+
+    public static function isExhausted(int $attempts): bool
+    {
+        return $attempts >= self::maxAttempts();
+    }
+
+    /**
+     * Trạng thái thử lại của cuộc gọi; chưa có (cache mất / cuộc lỗi từ webhook) thì coi như đã thử 1 lần lúc $fallbackLastTs
+     *
+     * @return array{attempts: int, last: int, alerted: bool}
+     */
+    public function state(string $callId, int $fallbackLastTs): array
+    {
+        $state = Cache::get(self::CACHE_PREFIX.$callId);
+        if (is_array($state) && isset($state['attempts'], $state['last'])) {
+            return ['attempts' => (int) $state['attempts'], 'last' => (int) $state['last'], 'alerted' => ! empty($state['alerted'])];
+        }
+
+        return ['attempts' => 1, 'last' => $fallbackLastTs, 'alerted' => false];
+    }
+
+    /**
+     * Ghi nhận 1 lần tạo Ticket lỗi; hết lượt thì cảnh báo cần xử lý tay (1 lần)
+     *
+     * @param  array  $call  call_uniqueid, customer_phone, call_time, queue
+     * @param  int  $previousAttempts  số lần đã thử trước lần này (cuộc mới = 0)
+     */
+    public function recordFailure(array $call, int $previousAttempts, string $detail, int $now): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        $attempts = $previousAttempts + 1;
+        $alerted = $this->state($callId, $now)['alerted'];
+        $context = self::context($call, $attempts, $detail);
+
+        if (self::isExhausted($attempts)) {
+            if (! $alerted) {
+                self::logManualAlert($callId, $attempts, $context);
+            }
+            $alerted = true;
+        } else {
+            $next = date('H:i', $now + self::RETRY_INTERVAL_SECONDS);
+            Log::channel(self::LOG_CHANNEL)->warning(
+                "Tạo Ticket cuộc nhỡ {$callId} lỗi (lần {$attempts}/".self::maxAttempts()."), thử lại sau {$next}",
+                $context
+            );
+        }
+
+        Cache::put(self::CACHE_PREFIX.$callId, ['attempts' => $attempts, 'last' => $now, 'alerted' => $alerted], self::CACHE_TTL_SECONDS);
+    }
+
+    /**
+     * Thử lại thành công (đã có Ticket / được gộp / không còn cần Ticket): ghi INFO và xóa trạng thái
+     */
+    public function recordRecovered(array $call, int $previousAttempts, ?string $ticketId): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        $context = self::context($call, $previousAttempts + 1, '');
+        $ticketText = $ticketId ? "Ticket #{$ticketId}" : 'xử lý xong (không cần Ticket mới)';
+        Log::channel(self::LOG_CHANNEL)->info("Cuộc nhỡ {$callId} đã {$ticketText} ở lần thử thứ ".($previousAttempts + 1), $context);
+        Cache::forget(self::CACHE_PREFIX.$callId);
+    }
+
+    /**
+     * Cuộc đã hết lượt nhưng chưa cảnh báo (vd: trạng thái cũ trước khi có cảnh báo): cảnh báo 1 lần
+     */
+    public function markExhaustedAlert(array $call, int $attempts, int $lastAttemptTs): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        if ($this->state($callId, $lastAttemptTs)['alerted']) {
+            return;
+        }
+        self::logManualAlert($callId, $attempts, self::context($call, $attempts, ''));
+        Cache::put(self::CACHE_PREFIX.$callId, ['attempts' => $attempts, 'last' => $lastAttemptTs, 'alerted' => true], self::CACHE_TTL_SECONDS);
+    }
+
+    private static function logManualAlert(string $callId, int $attempts, array $context): void
+    {
+        $phone = $context['so_khach'] ?? '?';
+        $time = $context['gio_goi'] ?? '?';
+        Log::channel(self::LOG_CHANNEL)->error(
+            "CẦN TẠO TICKET THỦ CÔNG: cuộc nhỡ {$callId} số {$phone} lúc {$time} đã thử {$attempts} lần không tạo được Ticket Freshdesk",
+            $context
+        );
+    }
+
+    private static function context(array $call, int $attempts, string $detail): array
+    {
+        return array_filter([
+            'ma_cuoc_goi' => (string) ($call['call_uniqueid'] ?? ''),
+            'so_khach' => (string) ($call['customer_phone'] ?? ''),
+            'gio_goi' => (string) ($call['call_time'] ?? ''),
+            'hang_doi' => (string) ($call['queue'] ?? ''),
+            'lan_thu' => $attempts,
+            'loi' => $detail,
+        ], fn ($v) => $v !== '' && $v !== null);
+    }
+}

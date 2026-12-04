@@ -1,0 +1,13 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    paths:
+        - app
+        - routes
+        - config
+    level: 2
+    tmpDir: storage/framework/phpstan
+    ignoreErrors:
+        # Bảng Mitek và bảng dự án không có migration trong repo này nên công cụ không biết các cột
+        - '#^Access to an undefined property App\\Models\\[A-Za-z]+::\$[A-Za-z_]+\.$#'

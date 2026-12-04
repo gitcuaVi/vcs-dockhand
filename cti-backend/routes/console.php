@@ -1,0 +1,23 @@
+<?php
+
+use Illuminate\Support\Facades\Schedule;
+
+/*
+|--------------------------------------------------------------------------
+| Lịch chạy nền (chạy bằng `php artisan schedule:run` mỗi phút từ crontab host)
+|--------------------------------------------------------------------------
+| Chuyển nguyên từ app/Console/Kernel.php của mibe (trừ lệnh ACBS của Mitek, vẫn chạy ở mibe).
+*/
+
+// Tự động quét và đồng bộ Ticket cuộc gọi nhỡ Inbound lên Freshdesk mỗi phút
+Schedule::command('calls:sync-missed-tickets --minutes=10')->everyMinute();
+
+// Báo cáo #6: cập nhật trường hợp cuộc gọi nhỡ và lịch sử liên hệ (bảng callback_cases)
+// Không dùng withoutOverlapping; lệnh tự khóa theo tenant bằng GET_LOCK của MariaDB
+Schedule::command('calls:sync-callback-cases')->everyMinute();
+
+// Đóng trạng thái Đổ chuông / Đàm thoại / Giữ máy bị kẹt khi phiên Softphone đã ngừng hoạt động quá 5 phút
+Schedule::command('agent-status:close-stale-calls --minutes=5')->everyMinute();
+
+// Bản sao Ticket đang mở + số điện thoại Contact từ Freshdesk (ADR-0020); không chạy chồng nếu lượt trước chưa xong
+Schedule::command('cti:fd-sync')->everyMinute()->withoutOverlapping(10);

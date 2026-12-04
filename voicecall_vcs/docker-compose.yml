@@ -1,0 +1,42 @@
+services:
+  voicecall-pbx:
+    image: ${IMAGE_NAME:-voicecall-pbx:22.11.0}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ${CONTAINER_NAME:-voicecall-pbx}
+    hostname: ${PBX_HOSTNAME:-voicecall-pbx}
+    network_mode: host
+    restart: always
+    privileged: true
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    environment:
+      - TZ=${TZ:-Asia/Ho_Chi_Minh}
+      - HTTP_PORT=${HTTP_PORT:-80}
+      - HTTPS_PORT=${HTTPS_PORT:-443}
+      - RECORDING_PORT=${RECORDING_PORT:-881}
+      - DB_PORT=${DB_PORT:-3306}
+      - AMI_PORT=${AMI_PORT:-5038}
+      - PJSIP_PORT=${PJSIP_PORT:-5060}
+      - SIP_PORT=${SIP_PORT:-5160}
+      - RTP_START=${RTP_START:-10000}
+      - RTP_END=${RTP_END:-20000}
+    volumes:
+      # Persistent Asterisk, FreePBX, MariaDB (local asterisk + asteriskcdrdb) & Web directories
+      - ${DATA_DIR:-/data/voicecall}/var/lib/asterisk:/var/lib/asterisk
+      - ${DATA_DIR:-/data/voicecall}/var/spool/asterisk:/var/spool/asterisk
+      - ${DATA_DIR:-/data/voicecall}/var/log/asterisk:/var/log/asterisk
+      - ${DATA_DIR:-/data/voicecall}/etc/asterisk:/etc/asterisk
+      - ${DATA_DIR:-/data/voicecall}/etc/apache2:/etc/apache2
+      - ${DATA_DIR:-/data/voicecall}/var/lib/mysql:/var/lib/mysql
+      - ${DATA_DIR:-/data/voicecall}/var/www/html:/var/www/html
+      - /etc/localtime:/etc/localtime:ro
+      - ./start.sh:/start.sh:ro
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core show version"]
+      interval: 20s
+      timeout: 10s
+      retries: 3
+      start_period: 60s

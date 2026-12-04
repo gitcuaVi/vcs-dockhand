@@ -1,0 +1,4 @@
+.agent
+node_modules
+logs
+.env

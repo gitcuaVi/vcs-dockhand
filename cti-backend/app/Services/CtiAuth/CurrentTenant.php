@@ -1,0 +1,39 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\CtiAuth;
+
+use App\Http\Middleware\CtiAuth;
+use App\Services\MitekNative\SharedTables;
+
+/**
+ * Tenant của request hiện tại, dùng để khoá dữ liệu theo tenant (finding A4, A5 review DH01).
+ * - fromToken(): tenant trong access token CTI (claims gid); null khi không có token
+ *   (lệnh chạy nền, hoặc tắt xác thực để rollback ngoài production) -> không lọc, giữ hành vi cũ.
+ * - forWrite(): tenant gán cho bản ghi mới; không có token thì lấy tenant đầu tiên trong bảng groups,
+ *   giống cách lệnh chạy nền đang chọn tenant (processMissedCallLogic).
+ */
+final class CurrentTenant
+{
+    public static function fromToken(): ?int
+    {
+        if (! app()->bound('request')) {
+            return null;
+        }
+        $claims = request()->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE);
+        $tenantId = is_array($claims) ? (int) ($claims['gid'] ?? 0) : 0;
+
+        return $tenantId > 0 ? $tenantId : null;
+    }
+
+    public static function forWrite(): int
+    {
+        return self::fromToken() ?? self::firstTenant();
+    }
+
+    public static function firstTenant(): int
+    {
+        return (int) (SharedTables::table('groups')->orderBy('id')->value('id') ?? 1);
+    }
+}
