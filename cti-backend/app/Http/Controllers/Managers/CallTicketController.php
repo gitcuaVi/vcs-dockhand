@@ -59,6 +59,12 @@ class CallTicketController extends Controller
     /** Context dialplan của chặng hàng đợi đổ chuông tới máy nhánh (Local/<máy>@from-queue-...) */
     private const QUEUE_DIALPLAN_CONTEXT = 'from-queue';
 
+    /** Số dòng CDR thô đọc tối đa khi xem Lịch sử (mặc định) */
+    private const HISTORY_VIEW_RAW_LIMIT = 5000;
+
+    /** Số dòng CDR thô đọc tối đa khi xuất file Lịch sử (cũng là trần của raw_limit) */
+    private const HISTORY_EXPORT_RAW_LIMIT = 10000;
+
     private const CALL_NOT_READY = 'Tổng đài chưa ghi nhận xong cuộc gọi này. Vui lòng thử lại sau ít phút, hoặc gán Ticket ở tab Lịch sử cuộc gọi.';
 
     private const AMBIGUOUS_CALL = 'Có nhiều cuộc gọi cùng lúc nên chưa xác định được đúng cuộc gọi. Vui lòng gán Ticket ở tab Lịch sử cuộc gọi.';
@@ -5481,7 +5487,8 @@ class CallTicketController extends Controller
             // 3. Truy vấn bảng CDR trong khoảng thời gian (Hỗ trợ truy vấn dải ngày rộng)
             $connections = ['asteriskcdrdb', 'pbx01'];
             $cdrRows = collect([]);
-            $rawLimit = min(10000, max(500, (int) ($request->input('raw_limit') ?: 5000)));
+            $rawLimit = min(self::HISTORY_EXPORT_RAW_LIMIT, max(500, (int) ($request->input('raw_limit') ?: ($isExport ? self::HISTORY_EXPORT_RAW_LIMIT : self::HISTORY_VIEW_RAW_LIMIT))));
+            $isCdrTruncated = false;
             $requestedExts = $request->input('extensions');
             $queueOnlyNumbers = $this->queueOnlyScope($group, is_array($requestedExts) ? $requestedExts : []);
 
@@ -5511,6 +5518,7 @@ class CallTicketController extends Controller
                     }
 
                     $cdrRows = $found->orderBy('calldate', 'DESC')->limit($rawLimit)->get();
+                    $isCdrTruncated = $cdrRows->count() >= $rawLimit;
                     if ($queueOnlyNumbers) {
                         $cdrRows = $this->withQueueOnlyCdrLegs($cdrRows, $conn, $tableName, $startDate, $queryEndDate, $queueOnlyNumbers, $rawLimit);
                     }
@@ -6404,6 +6412,8 @@ class CallTicketController extends Controller
                     ],
                     'calls' => array_values($pagedCalls),
                     'blacklist' => $blacklistData,
+                    'truncated' => $isCdrTruncated,
+                    'raw_limit' => $rawLimit,
                 ],
             ], 200);
 
