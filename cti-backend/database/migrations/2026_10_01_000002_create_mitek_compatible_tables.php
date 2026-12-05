@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
  * (user_module.groupId -> groups, users.typeId -> user_types); giữ index của cột.
  * `groups`, `group_hotline` không nằm ở đây: micti đọc chung nên ở lại DB Mitek (kết nối mitek_shared).
  * Trigger của user_cti_logs ở migration riêng (2026_10_01_000003) để gỡ ra được khi nhập dữ liệu cũ.
- * Chỉ chạy trên MariaDB (collation utf8mb4_uca1400_ai_ci cần MariaDB 10.10 trở lên).
+ * Chỉ chạy trên MariaDB (collation utf8mb4_unicode_ci cần MariaDB 10.10 trở lên).
  */
 return new class extends Migration
 {
@@ -93,7 +93,7 @@ return new class extends Migration
               `text` text DEFAULT NULL,
               `updated_at` timestamp NULL DEFAULT NULL,
               PRIMARY KEY (`id`)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             SQL,
         'departments' => <<<'SQL'
             CREATE TABLE IF NOT EXISTS `departments` (
@@ -181,7 +181,7 @@ return new class extends Migration
               `created_by` int(11) DEFAULT NULL,
               `updated_by` int(11) DEFAULT NULL,
               PRIMARY KEY (`id`)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             SQL,
         'server_configs' => <<<'SQL'
             CREATE TABLE IF NOT EXISTS `server_configs` (
@@ -220,7 +220,7 @@ return new class extends Migration
               `trashed_by` int(11) DEFAULT NULL,
               PRIMARY KEY (`id`),
               KEY `groupId` (`groupId`)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             SQL,
         'users' => <<<'SQL'
             CREATE TABLE IF NOT EXISTS `users` (
@@ -278,7 +278,7 @@ return new class extends Migration
 
     public function up(): void
     {
-        if (DB::getDriverName() !== 'mariadb') {
+        if (! in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
             return;
         }
         foreach (self::TABLES as $sql) {

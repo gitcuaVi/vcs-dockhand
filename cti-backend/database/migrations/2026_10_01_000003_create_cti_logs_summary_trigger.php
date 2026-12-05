@@ -17,7 +17,7 @@ use Illuminate\Support\Facades\DB;
 return new class extends Migration
 {
     private const TRIGGER = <<<'SQL'
-        CREATE TRIGGER IF NOT EXISTS `trg_cti_logs_after_insert`
+        CREATE TRIGGER `trg_cti_logs_after_insert`
         AFTER INSERT ON `user_cti_logs`
         FOR EACH ROW
         BEGIN
@@ -39,7 +39,9 @@ return new class extends Migration
 
     public function up(): void
     {
-        if (DB::getDriverName() === 'mariadb') {
+        if ($this->supportsTriggers()) {
+            // MySQL không có CREATE TRIGGER IF NOT EXISTS: gỡ trước rồi tạo lại cho chạy lặp được trên cả hai
+            DB::unprepared('DROP TRIGGER IF EXISTS `trg_cti_logs_after_insert`');
             DB::unprepared(self::TRIGGER);
         }
     }
@@ -49,8 +51,13 @@ return new class extends Migration
      */
     public function down(): void
     {
-        if (DB::getDriverName() === 'mariadb') {
+        if ($this->supportsTriggers()) {
             DB::unprepared('DROP TRIGGER IF EXISTS `trg_cti_logs_after_insert`');
         }
+    }
+
+    private function supportsTriggers(): bool
+    {
+        return in_array(DB::getDriverName(), ['mysql', 'mariadb'], true);
     }
 };

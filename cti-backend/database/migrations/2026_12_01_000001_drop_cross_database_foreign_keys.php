@@ -21,7 +21,7 @@ return new class extends Migration
 
     public function up(): void
     {
-        if (DB::getDriverName() !== 'mariadb') {
+        if (! in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
             return;
         }
         foreach (self::FOREIGN_KEYS as $table => [$constraint, $referenced]) {
