@@ -5426,6 +5426,21 @@ class CallTicketController extends Controller
                 }
                 $queryEndDate = date('Y-m-d H:i:s', max($timeWindow->fetchEndTs(), (int) strtotime((string) $endDate)));
             }
+            // Xuất file theo từng ngày (complete_edges): đọc rộng thêm 6 giờ hai đầu để dựng đủ chặng của cuộc vắt qua nửa đêm,
+            // rồi chỉ giữ cuộc có giờ bắt đầu nằm trong [startDate, endDate] nên mỗi cuộc chỉ xuất hiện ở đúng một ngày
+            $readStartDate = $startDate;
+            $startBoundTs = null;
+            $endBoundTs = null;
+            if ($request->boolean('complete_edges')) {
+                $startBoundTs = strtotime((string) $startDate);
+                $endBoundTs = strtotime((string) $endDate);
+                if ($startBoundTs === false || $endBoundTs === false) {
+                    return response()->json(['code' => 400, 'message' => 'Khoảng ngày không hợp lệ'], 400);
+                }
+                $edgeSpan = \App\Services\CallReportService::CALL_EDGE_SPAN_SECONDS;
+                $readStartDate = date('Y-m-d H:i:s', $startBoundTs - $edgeSpan);
+                $queryEndDate = date('Y-m-d H:i:s', max((int) strtotime((string) $queryEndDate), $endBoundTs) + $edgeSpan);
+            }
             $filterDirection = $request->input('direction') ?: 'all';
             $filterStatus = $request->input('status') ?: 'all';
             $filterKeyword = trim((string) ($request->input('search') ?: $request->input('keyword') ?: ''));
@@ -5479,7 +5494,7 @@ class CallTicketController extends Controller
             // Tên Agent theo phiên Hotdesk tại thời điểm cuộc gọi (máy nhánh có thể đổi người dùng theo thời gian)
             $agentResolver = new HotdeskAgentResolver(
                 $group->id,
-                $startDate,
+                $readStartDate,
                 $queryEndDate,
                 FreshdeskConfig::where('groupId', $group->id)->pluck('fd_name', 'fd_userId')->toArray()
             );
@@ -5496,7 +5511,7 @@ class CallTicketController extends Controller
                 try {
                     $tableName = ($conn === 'pbx01') ? 'asteriskcdrdb.cdr' : 'cdr';
                     $found = DB::connection($conn)->table($tableName)
-                        ->whereBetween('calldate', [$startDate, $queryEndDate])
+                        ->whereBetween('calldate', [$readStartDate, $queryEndDate])
                         ->where('src', 'not like', 'conf_%')
                         ->where('dst', 'not like', 'conf_%');
 
@@ -5520,7 +5535,7 @@ class CallTicketController extends Controller
                     $cdrRows = $found->orderBy('calldate', 'DESC')->limit($rawLimit)->get();
                     $isCdrTruncated = $cdrRows->count() >= $rawLimit;
                     if ($queueOnlyNumbers) {
-                        $cdrRows = $this->withQueueOnlyCdrLegs($cdrRows, $conn, $tableName, $startDate, $queryEndDate, $queueOnlyNumbers, $rawLimit);
+                        $cdrRows = $this->withQueueOnlyCdrLegs($cdrRows, $conn, $tableName, $readStartDate, $queryEndDate, $queueOnlyNumbers, $rawLimit);
                     }
                     if ($cdrRows->isNotEmpty()) {
                         break;
@@ -6085,6 +6100,11 @@ class CallTicketController extends Controller
                 if ($timeWindow !== null) {
                     $callStartTs = (int) ($externalGroups[$groupKey]['startTs'] ?? 0) ?: (int) strtotime($calldate);
                     if (! $timeWindow->contains($callStartTs)) {
+                        continue;
+                    }
+                } elseif ($startBoundTs !== null) {
+                    $callStartTs = (int) ($externalGroups[$groupKey]['startTs'] ?? 0) ?: (int) strtotime($calldate);
+                    if ($callStartTs < $startBoundTs || $callStartTs > $endBoundTs) {
                         continue;
                     }
                 }
