@@ -153,6 +153,67 @@ final class MitekNativeTest extends TestCase
     }
 
     #[Test]
+    public function login_returns_structured_sip_object_next_to_legacy_string(): void
+    {
+        Http::fake();
+
+        $response = $this->loginAsAgent()->assertOk();
+
+        $response->assertJsonPath('success.sip', [
+            'domain' => 'sip.test',
+            'proxy' => 'proxy.test',
+            'port_wss' => '8089',
+            'extension' => '2000',
+            'password' => 'sip-pass',
+            'turn' => ['urls' => 'turn:turn.test:3478', 'username' => 'turn-user', 'credential' => 'turn-pass'],
+        ]);
+        $response->assertJsonPath('success.sip_error', null);
+        $this->assertNotEmpty($response->json('success.data'));
+    }
+
+    #[Test]
+    public function login_works_without_legacy_key_and_turn(): void
+    {
+        Http::fake();
+        config(['mibe.sip_config_key' => '', 'mibe.sip_turn_url' => '']);
+
+        $response = $this->loginAsAgent()->assertOk();
+
+        $response->assertJsonPath('success.data', null)
+            ->assertJsonPath('success.sip.password', 'sip-pass')
+            ->assertJsonPath('success.sip.turn', null);
+        $this->assertNotEmpty($response->json('success.cti_auth.access_token'));
+    }
+
+    #[Test]
+    public function login_is_not_blocked_when_tenant_sip_settings_are_missing(): void
+    {
+        Http::fake();
+        DB::table('groups')->where('id', 1)->update(['mifone_config' => null]);
+
+        $response = $this->loginAsAgent()->assertOk();
+
+        $response->assertJsonPath('success.sip', null)
+            ->assertJsonPath('success.data', null)
+            ->assertJsonPath('success.sip_error', \App\Services\PbxAdmin\TenantConfigService::SIP_MISSING)
+            ->assertJsonPath('success.user.extension', '2000');
+        $this->assertNotEmpty($response->json('success.cti_auth.access_token'));
+    }
+
+    #[Test]
+    public function login_is_not_blocked_when_extension_is_missing_on_pbx(): void
+    {
+        Http::fake();
+        DB::connection('pbx_test')->table('sip')->where('id', '2000')->delete();
+
+        $response = $this->loginAsAgent()->assertOk();
+
+        $response->assertJsonPath('success.sip', null)
+            ->assertJsonPath('success.sip_error', 'Không tồn tại máy nhánh.');
+        $this->assertNotEmpty($response->json('success.cti_auth.access_token'));
+    }
+
+    #[Test]
     public function login_returns_mitek_style_error_when_account_not_configured(): void
     {
         Http::fake();
@@ -171,6 +232,13 @@ final class MitekNativeTest extends TestCase
         $this->assertSame('0912345678', BlacklistService::normalizePhone('912345678'));
         $this->assertSame('19001234', BlacklistService::normalizePhone('1900-1234'));
         $this->assertSame('', BlacklistService::normalizePhone('abc'));
+    }
+
+    private function loginAsAgent(): \Illuminate\Testing\TestResponse
+    {
+        return $this->postJson('/api/v1/cti-auth/login', ['fd_email' => 'agent@example.test', 'fd_userId' => '1001'], [
+            CtiAppKey::HEADER => (string) config('cti_auth.app_key'),
+        ]);
     }
 
     /**

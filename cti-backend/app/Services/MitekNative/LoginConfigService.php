@@ -37,13 +37,17 @@ final class LoginConfigService
         $group = \App\Services\MitekNative\SharedTables::table('groups')->select('secret', 'connector_server', 'mifone_config')->where('id', $config->groupId)->first();
         $hotline = \App\Services\MitekNative\SharedTables::table('group_hotline')->selectRaw('queue_config, extensions, queues')->where('groupId', $config->groupId)->first();
 
-        $sipData = null;
+        // Lỗi cấu hình SIP không được chặn đăng nhập CTI: Agent vẫn vào được app (kể cả màn quản trị), chỉ Softphone báo thiếu cấu hình
+        $sip = null;
+        $sipError = null;
         if ($config->device === 'webrtc' && ! empty($config->extension)) {
-            $sip = $this->sipConfig($group, (string) $config->extension);
-            if (isset($sip['error'])) {
-                return $this->error($sip['error']);
+            $resolved = $this->sipConfig($group, (string) $config->extension);
+            if (isset($resolved['error'])) {
+                $sipError = $resolved['error'];
+                Log::warning('[LoginConfig] Không dựng được cấu hình SIP WebRTC', ['fd_email' => $config->fd_email, 'extension' => $config->extension, 'ly_do' => $sipError]);
+            } else {
+                $sip = $resolved['sip'];
             }
-            $sipData = $sip['data'];
         }
 
         $lists = (empty($config->extension) && $config->type === 'hotdesk')
@@ -55,7 +59,10 @@ final class LoginConfigService
         }
 
         return [200, ['success' => [
-            'data' => $sipData,
+            // `data`: chuỗi mã hóa kiểu mibe cho client cũ. App mới đọc đối tượng `sip` (không cần khóa chung)
+            'data' => $sip === null ? null : $this->legacySipString($sip),
+            'sip' => $sip,
+            'sip_error' => $sipError,
             'user' => [
                 'extension' => $config->extension,
                 'queues' => $hotline->queues ?? null,
@@ -73,9 +80,10 @@ final class LoginConfigService
     }
 
     /**
-     * Chuỗi cấu hình SIP WebRTC: từng giá trị base64, nối bằng khóa, rồi base64 ba lần (giống mibe).
+     * Cấu hình SIP WebRTC của máy nhánh: domain, proxy, cổng WSS của tenant, mật khẩu máy nhánh đọc từ DB tổng đài,
+     * và TURN (nếu máy chủ CTI có cấu hình).
      *
-     * @return array{data?: string, error?: string}
+     * @return array{sip?: array<string, mixed>, error?: string}
      */
     private function sipConfig(?object $group, string $extension): array
     {
@@ -84,25 +92,47 @@ final class LoginConfigService
         if (empty($mifone['domain']) || empty($mifone['port']) || empty($mifone['proxy'])) {
             return ['error' => \App\Services\PbxAdmin\TenantConfigService::SIP_MISSING];
         }
-        if ((string) config('mibe.sip_config_key') === '' || (string) config('mibe.sip_turn_url') === '') {
-            // Thiếu biến MITEK_* thì Softphone nhận chuỗi sai và không gọi được: báo lỗi rõ thay vì trả dữ liệu hỏng
-            Log::error('[LoginConfig] Thiếu MITEK_SIP_CONFIG_KEY / MITEK_TURN_* trong .env cti-backend');
-
-            return ['error' => 'Chưa cấu hình SIP WebRTC trên máy chủ CTI'];
-        }
         $password = DB::connection((string) config('mibe.pbx_connection'))->table('sip')
             ->where('id', $extension)->where('keyword', 'secret')->value('data');
         if ($password === null) {
             return ['error' => 'Không tồn tại máy nhánh.'];
         }
 
-        $parts = [
-            $mifone['domain'], $mifone['port_wss'] ?? '', $mifone['proxy'], $extension, $password,
-            config('mibe.sip_turn_url'), config('mibe.sip_turn_username'), config('mibe.sip_turn_password'),
-        ];
-        $joined = implode((string) config('mibe.sip_config_key'), array_map(static fn ($v): string => base64_encode((string) $v), $parts));
+        $turnUrl = (string) config('mibe.sip_turn_url');
 
-        return ['data' => base64_encode(base64_encode(base64_encode($joined)))];
+        return ['sip' => [
+            'domain' => (string) $mifone['domain'],
+            'proxy' => (string) $mifone['proxy'],
+            'port_wss' => (string) ($mifone['port_wss'] ?? ''),
+            'extension' => $extension,
+            'password' => (string) $password,
+            'turn' => $turnUrl === '' ? null : [
+                'urls' => $turnUrl,
+                'username' => (string) config('mibe.sip_turn_username'),
+                'credential' => (string) config('mibe.sip_turn_password'),
+            ],
+        ]];
+    }
+
+    /**
+     * Chuỗi mã hóa cho client cũ (kiểu mibe): từng giá trị base64, nối bằng khóa, rồi base64 ba lần.
+     * Chỉ dựng khi máy chủ có đủ khóa chung và TURN; thiếu thì null (app mới dùng đối tượng `sip`).
+     *
+     * @param  array<string, mixed>  $sip
+     */
+    private function legacySipString(array $sip): ?string
+    {
+        $key = (string) config('mibe.sip_config_key');
+        if ($key === '' || $sip['turn'] === null) {
+            return null;
+        }
+        $parts = [
+            $sip['domain'], $sip['port_wss'], $sip['proxy'], $sip['extension'], $sip['password'],
+            $sip['turn']['urls'], $sip['turn']['username'], $sip['turn']['credential'],
+        ];
+        $joined = implode($key, array_map(static fn ($v): string => base64_encode((string) $v), $parts));
+
+        return base64_encode(base64_encode(base64_encode($joined)));
     }
 
     /**
