@@ -64,6 +64,7 @@ auto_seed_volume() {
 }
 
 auto_seed_volume "/etc/asterisk" "/defaults/etc/asterisk" "asterisk.conf"
+auto_seed_volume "/etc/apache2" "/defaults/etc/apache2" "apache2.conf"
 auto_seed_volume "/var/lib/asterisk" "/defaults/var/lib/asterisk" "bin"
 auto_seed_volume "/var/www/html" "/defaults/var/www/html" "admin"
 auto_seed_volume "/var/lib/mysql" "/defaults/var/lib/mysql" "mysql"
