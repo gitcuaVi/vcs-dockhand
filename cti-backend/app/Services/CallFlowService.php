@@ -1100,6 +1100,76 @@ class CallFlowService
         return array_values(array_unique(array_filter($all)));
     }
 
+    /** Sau khi bàn giao, check-wrapup muộn của máy đã bàn giao trong khoảng này vẫn bị coi là cùng cuộc gọi */
+    const HANDOFF_WINDOW_SECONDS = 180;
+
+    /** Cuộc gọi bắt đầu sau lúc phiên kết thúc tối đa chừng này giây vẫn tính là cùng cuộc gọi (lệch đồng hồ) */
+    const HANDOFF_START_TOLERANCE_SECONDS = 5;
+
+    /**
+     * Phiên hội nghị / chuyển máy vừa kết thúc mà máy này đã bàn giao cho Agent khác, dùng khi tra phiên theo mã hụt
+     * (mã chặng Softphone gửi lên không trùng mã phiên đã lưu). Điều kiện chặt để không chặn nhầm cuộc gọi mới:
+     *  - hội nghị: máy này là chủ trì / máy được mời và Wrap-up đã cấp cho Agent khác;
+     *  - chuyển máy: máy này là máy chuyển, quyền đã sang máy đích (chuyển trực tiếp không thành -> quyền về máy chuyển, không chặn);
+     *  - phiên kết thúc trong HANDOFF_WINDOW_SECONDS, cùng số khách (nếu cả hai có số);
+     *  - cuộc gọi đang hỏi không bắt đầu sau lúc phiên kết thúc (cuộc gọi mới của cùng khách vẫn có Wrap-up).
+     */
+    private static function findRecentHandedOffSession(int $tenantId, string $agentExt, string $customerPhone, int $callStartTime): ?CallFlowSession
+    {
+        if ($agentExt === '') {
+            return null;
+        }
+
+        $since = date('Y-m-d H:i:s', time() - self::HANDOFF_WINDOW_SECONDS);
+        $candidates = CallFlowSession::where('tenant_id', $tenantId)
+            ->whereIn('flow_type', [CallFlowSession::FLOW_CONFERENCE, CallFlowSession::FLOW_BLIND_TRANSFER, CallFlowSession::FLOW_ATTENDED_TRANSFER])
+            ->where('updated_at', '>=', $since)
+            ->orderBy('id', 'desc')
+            ->limit(10)
+            ->get();
+
+        $tail = self::phoneTail($customerPhone);
+        foreach ($candidates as $s) {
+            $sessionTail = self::phoneTail((string) $s->customer_phone);
+            if ($tail !== '' && $sessionTail !== '' && $tail !== $sessionTail) {
+                continue;
+            }
+
+            if ($s->flow_type === CallFlowSession::FLOW_CONFERENCE) {
+                $granted = trim((string) $s->ticket_granted_agent);
+                $participants = array_map('trim', array_map('strval', array_filter([$s->from_extension, $s->source_extension, $s->to_extension, $s->target_extension])));
+                $isHandedOff = $granted !== '' && $granted !== $agentExt && in_array($agentExt, $participants, true);
+            } else {
+                $sources = array_map('trim', array_map('strval', array_filter([$s->from_extension, $s->source_extension])));
+                $owner = trim((string) $s->current_owner_extension);
+                $isCompleted = in_array($s->flow_status, [CallFlowSession::STATUS_COMPLETED, CallFlowSession::STATUS_ENDED], true);
+                $isHandedOff = $isCompleted && in_array($agentExt, $sources, true) && $owner !== '' && $owner !== $agentExt;
+            }
+            if (! $isHandedOff) {
+                continue;
+            }
+
+            $endedAt = strtotime((string) ($s->ended_at ?: $s->updated_at));
+            if ($callStartTime > 0 && $endedAt && $callStartTime > $endedAt + self::HANDOFF_START_TOLERANCE_SECONDS) {
+                continue;
+            }
+
+            return $s;
+        }
+
+        return null;
+    }
+
+    /**
+     * 9 số cuối của số điện thoại để so khớp các dạng 0xxx / 84xxx / +84xxx ('' khi không đủ số)
+     */
+    private static function phoneTail(string $phone): string
+    {
+        $digits = preg_replace('/\D/', '', $phone);
+
+        return strlen((string) $digits) < 9 ? '' : substr((string) $digits, -9);
+    }
+
     /**
      * Backend quyết định quyền mở Wrap-up Popup (Gán Ticket)
      * Thống nhất toàn diện 15 trường hợp ma trận nghiệp vụ, không dựa vào độ dài số máy lẻ.
@@ -1117,6 +1187,7 @@ class CallFlowService
         $localFlowType = trim((string) ($context['local_flow_type'] ?? 'normal'));
         $customerPhone = trim((string) ($context['customer_phone'] ?? ''));
         $tenantId = ! empty($context['tenant_id']) ? (int) $context['tenant_id'] : 1;
+        $callStartTime = (int) ($context['call_start_time'] ?? 0);
 
         // Chặn bảo vệ sớm: Tác vụ giám sát của Supervisor không mở popup và không ghi DB
         if ($localFlowType === 'supervisor_monitoring') {
@@ -1178,7 +1249,7 @@ class CallFlowService
             ];
         }
 
-        return DB::transaction(function () use ($rootCallId, $legId, $agentExt, $localFlowType, $customerPhone, $tenantId, $wrapupTrigger) {
+        return DB::transaction(function () use ($rootCallId, $legId, $agentExt, $localFlowType, $customerPhone, $tenantId, $wrapupTrigger, $callStartTime) {
             // Tra cứu phiên trong call_flow_sessions
             $cleanRoot = (! empty($rootCallId) && ! self::isPlaceholderCallId($rootCallId)) ? $rootCallId : null;
             $cleanLeg = (! empty($legId) && ! self::isPlaceholderCallId($legId)) ? $legId : null;
@@ -1301,6 +1372,24 @@ class CallFlowService
                         'root_call_id' => $canonicalLinkedId ?: $rootCallId,
                         'call_context' => null,
                         'existing_ticket' => null,
+                    ];
+                }
+
+                // Không tìm ra phiên theo mã gửi lên, nhưng máy này vừa bàn giao cuộc gọi (rời hội nghị / chuyển máy)
+                // cho Agent khác: không sinh phiên 'normal' dự phòng và popup thứ hai
+                $handedOff = self::findRecentHandedOffSession($tenantId, $agentExt, $customerPhone, $callStartTime);
+                if ($handedOff) {
+                    $newOwner = trim((string) ($handedOff->ticket_granted_agent ?: $handedOff->current_owner_extension));
+                    Log::info("[CallFlowService::decideWrapup] Agent {$agentExt} đã bàn giao phiên #{$handedOff->id} ({$handedOff->flow_type}) cho {$newOwner} -> SKIP_HANDED_OFF_TO_OTHER_AGENT");
+
+                    return [
+                        'show_wrapup' => false,
+                        'reason' => 'HANDED_OFF_TO_OTHER_AGENT',
+                        'owner_extension' => $newOwner,
+                        'flow_type' => $handedOff->flow_type,
+                        'root_call_id' => $handedOff->root_call_id,
+                        'call_context' => self::formatCallContext($handedOff),
+                        'existing_ticket' => self::findExistingTicketForSession($handedOff),
                     ];
                 }
 

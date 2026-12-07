@@ -116,6 +116,80 @@ class LiveCallResolver
     }
 
     /**
+     * Mã cuộc gọi thật (Linkedid) của cuộc gọi đang nói chuyện của một máy nhánh, không cần số khách.
+     * Dùng khi mời hội nghị: Softphone chỉ có mã chặng, có thể là chặng đổ chuông của máy khác trong hàng đợi.
+     *
+     * @param  string  $extension  máy nhánh của Agent
+     * @param  string|null  $connectorServer
+     * @return array{status: string, message: string, linkedid?: string, uniqueid?: string, channel?: string}
+     */
+    public static function resolveByExtension($extension, $connectorServer = null)
+    {
+        $payload = AmiAction::make('CoreShowChannels', ['ActionID' => 'live_ext_'.$extension]);
+        $res = AsteriskAmiService::executeAmiSocketRaw($payload, $connectorServer, 'CoreShowChannelsComplete', self::AMI_TIMEOUT_SECONDS);
+
+        if (empty($res['success'])) {
+            Log::warning('[LiveCallResolver] Không đọc được danh sách kênh: '.($res['error'] ?? 'không rõ nguyên nhân'));
+
+            return [
+                'status' => self::STATUS_AMI_ERROR,
+                'message' => 'Không đọc được danh sách kênh từ tổng đài. Vui lòng thử lại.',
+            ];
+        }
+
+        return self::pickChannelByExtension($res['blocks'] ?? [], $extension);
+    }
+
+    /**
+     * Các kênh PJSIP/{máy nhánh}- đang Up cùng một Linkedid -> mã cuộc gọi; nhiều Linkedid khác nhau -> không xác định
+     *
+     * @param  array  $blocks  các khối sự kiện CoreShowChannel
+     * @param  string  $extension
+     * @return array
+     */
+    public static function pickChannelByExtension(array $blocks, $extension)
+    {
+        $channelPrefix = 'PJSIP/'.$extension.'-';
+        $matches = array_values(array_filter($blocks, function ($blk) use ($channelPrefix) {
+            return strcasecmp($blk['Event'] ?? '', 'CoreShowChannel') === 0
+                && strpos($blk['Channel'] ?? '', $channelPrefix) === 0
+                && strcasecmp($blk['ChannelStateDesc'] ?? '', 'Up') === 0;
+        }));
+
+        $linkedIds = [];
+        foreach ($matches as $blk) {
+            $linkedId = trim((string) ($blk['Linkedid'] ?? ''));
+            if (preg_match('/^[0-9]{1,20}\.[0-9]{1,10}$/', $linkedId)) {
+                $linkedIds[$linkedId] = $blk;
+            }
+        }
+
+        if (count($linkedIds) === 0) {
+            return [
+                'status' => self::STATUS_NOT_FOUND,
+                'message' => "Máy nhánh {$extension} chưa có cuộc gọi đang nói chuyện trên tổng đài",
+            ];
+        }
+        if (count($linkedIds) > 1) {
+            return [
+                'status' => self::STATUS_AMBIGUOUS,
+                'message' => "Máy nhánh {$extension} có ".count($linkedIds).' cuộc gọi đang nói chuyện, không xác định được cuộc gọi',
+            ];
+        }
+
+        $linkedId = (string) array_key_first($linkedIds);
+        $channel = $linkedIds[$linkedId];
+
+        return [
+            'status' => self::STATUS_RESOLVED,
+            'message' => 'Đã xác định mã cuộc gọi trên tổng đài',
+            'linkedid' => $linkedId,
+            'uniqueid' => trim((string) ($channel['Uniqueid'] ?? '')),
+            'channel' => (string) $channel['Channel'],
+        ];
+    }
+
+    /**
      * 9 số cuối của số điện thoại (bỏ ký tự không phải số) để so khớp các định dạng 0xxx / 84xxx / +84xxx
      *
      * @param  string  $phone

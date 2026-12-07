@@ -3365,6 +3365,33 @@ class CallTicketController extends Controller
     }
 
     /**
+     * Mã cuộc gọi thật (Linkedid) của chủ trì hội nghị từ kênh đang nói chuyện trên tổng đài.
+     * Không đọc được hoặc không xác định (nhiều cuộc cùng lúc) thì giữ mã Softphone gửi lên.
+     */
+    private function resolveConferenceCallId(string $agentExt, string $appCallId): string
+    {
+        try {
+            $live = \App\Services\LiveCallResolver::resolveByExtension($agentExt);
+        } catch (\Throwable $e) {
+            \Log::warning("[startConferenceCall] Không tra được mã cuộc gọi thật của máy {$agentExt}: ".$e->getMessage());
+
+            return $appCallId;
+        }
+
+        if (($live['status'] ?? '') === \App\Services\LiveCallResolver::STATUS_RESOLVED) {
+            if ($appCallId !== '' && $appCallId !== $live['linkedid']) {
+                \Log::info("[startConferenceCall] Mã Softphone gửi {$appCallId} khác mã cuộc gọi thật {$live['linkedid']} của máy {$agentExt}: dùng mã thật");
+            }
+
+            return (string) $live['linkedid'];
+        }
+
+        \Log::warning("[startConferenceCall] Giữ mã Softphone gửi '{$appCallId}' cho máy {$agentExt} (".($live['status'] ?? 'unknown').')');
+
+        return $appCallId;
+    }
+
+    /**
      * 15. Kích hoạt cuộc gọi Hội nghị 3 bên Server-side Asterisk ConfBridge
      * Endpoint: POST /api/v1/calls/conference-start
      */
@@ -3430,6 +3457,8 @@ class CallTicketController extends Controller
         // Giai đoạn mời (Softphone mới): Softphone tự gọi máy được mời bằng đường thứ 2, khách được giữ máy.
         // Chỉ tạo phiên để máy được mời nhận ra lời mời; vào phòng khi máy đó nghe (conference-merge).
         if ($this->stringInput($request, 'phase', '') === 'invite') {
+            // Mã khách của phiên là Linkedid thật của chủ trì: Softphone chỉ có mã chặng, có thể là chặng đổ chuông của máy khác
+            $callUniqueId = $this->resolveConferenceCallId($agentExt, $callUniqueId);
             $session = CallFlowService::createConferenceSession(
                 $callUniqueId !== '' ? $callUniqueId : ('conf_'.time().'_'.$agentExt),
                 $existingRoomId, $agentExt, $targetExt, $customerPhone, $callUniqueId ?: null, $ticketId ?: null, true
@@ -4126,6 +4155,7 @@ class CallTicketController extends Controller
                 'wrapup_trigger' => $wrapupTrigger,
                 'local_flow_type' => $localFlowType,
                 'customer_phone' => $customerPhone,
+                'call_start_time' => $callStartTime,
             ]);
 
             return response()->json([
