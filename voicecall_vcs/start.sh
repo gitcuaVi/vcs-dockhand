@@ -177,6 +177,23 @@ expand_extension_list() {
     done
 }
 
+# ICE: công bố IP công khai thay cho IP nội bộ trong candidate của Asterisk. Trình duyệt ngoài mạng nội bộ
+# (hoặc ở VLAN khác) không tới được IP nội bộ nên mất tiếng cả hai chiều nếu thiếu khai báo này.
+#   PBX_INTERNAL_IP : IP nội bộ của máy chủ PBX (vd 10.10.210.61); PBX_EXTERNAL_IP : IP công khai.
+render_webrtc_ice_config() {
+    local rtp_file="${AST_ETC}/rtp_custom.conf"
+    set_managed_block "$rtp_file" webrtc-ice ""
+    if [ -z "${PBX_EXTERNAL_IP:-}" ] || [ -z "${PBX_INTERNAL_IP:-}" ]; then
+        echo "[WARNING] PBX_INTERNAL_IP / PBX_EXTERNAL_IP not both set: WebRTC browsers outside the PBX network will have no audio."
+        return 0
+    fi
+    if grep -qE '^\[ice_host_candidates\]' "$rtp_file"; then
+        echo "[WARNING] $rtp_file already has [ice_host_candidates] by hand; not adding one."
+        return 0
+    fi
+    set_managed_block "$rtp_file" webrtc-ice "$(printf '[ice_host_candidates]\n%s => %s,include_local' "$PBX_INTERNAL_IP" "$PBX_EXTERNAL_IP")"
+}
+
 render_webrtc_config() {
     local wss_port=${WEBRTC_WSS_PORT:-8089}
     local exts endpoints="" http="" transport=""
@@ -217,8 +234,10 @@ render_webrtc_config() {
             fi
             set_managed_block "$transport_file" webrtc-wss "$transport"
         fi
+        render_webrtc_ice_config
         echo "[Init] WebRTC enabled for extensions: $(echo "$exts" | tr '\n' ' ')(WSS port ${wss_port})"
     else
+        set_managed_block "${AST_ETC}/rtp_custom.conf" webrtc-ice ""
         echo "[Init] WEBRTC_EXTENSIONS is empty: WebRTC blocks removed"
     fi
 }
