@@ -40,7 +40,7 @@ services:
     depends_on:
       mariadb:
         condition: service_healthy
-    environment:
+    environment: &cti-backend-env
       TZ: *tz
       APP_NAME: cti-backend
       APP_ENV: production
@@ -99,6 +99,32 @@ services:
       MITEK_TURN_USERNAME: ${WEBRTC_TURN_USERNAME:-}
       MITEK_TURN_PASSWORD: ${WEBRTC_TURN_PASSWORD:-}
       MITEK_SIP_CONFIG_KEY: ${WEBRTC_SIP_CONFIG_KEY:-}
+    volumes:
+      - recordings:/var/www/html/public/uploads/recordings
+      - alert-logs:/var/www/html/storage/logs/alerts
+    networks: [backend]
+
+  # Lịch chạy nền của cti-backend (routes/console.php): Ticket cuộc nhỡ, callback_cases,
+  # đóng trạng thái kẹt, đồng bộ Ticket/Contact Freshdesk. Mitek chạy bằng cron trên máy chủ,
+  # Dockhand không có cron nên dùng vòng lặp này. Cùng image và biến môi trường với cti-backend.
+  # Dùng schedule:run (chạy lệnh ngay trong tiến trình) thay vì schedule:work vì open_basedir
+  # của docker/php.ini có thể làm tiến trình con không tìm thấy php.
+  cti-scheduler:
+    image: vcs/cti-backend:${CTI_BACKEND_TAG:-latest}
+    pull_policy: never
+    container_name: vcs-cti-scheduler
+    restart: always
+    user: www-data
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      cti-backend:
+        condition: service_started
+    environment: *cti-backend-env
+    command:
+      - sh
+      - -c
+      - 'while true; do php artisan schedule:run --no-interaction; sleep $$((60 - $$(date +%-S))); done'
     volumes:
       - recordings:/var/www/html/public/uploads/recordings
       - alert-logs:/var/www/html/storage/logs/alerts
