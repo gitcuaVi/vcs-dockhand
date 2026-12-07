@@ -1,6 +1,8 @@
 # Stack Dockhand: cti-backend + nginx + micti + MariaDB.
 # Tổng đài Asterisk chạy stack riêng: vcs-ami-call-center/docker-compose.yml (network host, privileged).
-# File này nằm ở deploy/ của vcs-be-call-center; trên Dockhand đặt đường dẫn compose là deploy/docker-compose.yml.
+# File này nằm ở gốc vcs-be-call-center (cạnh Dockerfile): Dockhand chỉ chép thư mục chứa file compose,
+# nên mọi thứ cần build (Dockerfile, deploy/nginx, deploy/mariadb, deploy/node-connector) phải nằm dưới thư mục này.
+# Trên Dockhand đặt đường dẫn compose là vcs-be-call-center/docker-compose.yml.
 # Mọi giá trị cấu hình lấy từ biến môi trường (khai trong Dockhand hoặc file .env cạnh compose).
 # Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
 
@@ -24,7 +26,7 @@ services:
       --collation-server=utf8mb4_unicode_ci
     volumes:
       - mariadb-data:/var/lib/mysql
-      - ./mariadb/init:/docker-entrypoint-initdb.d:ro
+      - ./deploy/mariadb/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -34,8 +36,8 @@ services:
 
   cti-backend:
     build:
-      # Gốc của vcs-be-call-center (thư mục cha của deploy/): Dockerfile và mã Laravel
-      context: ..
+      # Gốc của vcs-be-call-center: Dockerfile và mã Laravel (deploy/ bị loại bởi .dockerignore)
+      context: .
       dockerfile: Dockerfile
     image: vcs/cti-backend:${CTI_BACKEND_TAG:-latest}
     container_name: vcs-cti-backend
@@ -143,12 +145,12 @@ services:
       # Domain callcenter-api trỏ vào cổng này
       - "${API_PORT:-8182}:80"
     volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
     networks: [backend]
 
   micti:
     build:
-      context: ./node-connector
+      context: ./deploy/node-connector
     image: vcs/micti:${MICTI_TAG:-latest}
     container_name: vcs-micti
     restart: always
