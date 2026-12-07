@@ -1,5 +1,6 @@
 # Stack Dockhand: cti-backend + nginx + micti + MariaDB.
-# Tổng đài Asterisk chạy stack riêng: voicecall_vcs/docker-compose.yml (network host, privileged).
+# Tổng đài Asterisk chạy stack riêng: vcs-ami-call-center/docker-compose.yml (network host, privileged).
+# File này nằm ở deploy/ của vcs-be-call-center; trên Dockhand đặt đường dẫn compose là deploy/docker-compose.yml.
 # Mọi giá trị cấu hình lấy từ biến môi trường (khai trong Dockhand hoặc file .env cạnh compose).
 # Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
 
@@ -33,7 +34,9 @@ services:
 
   cti-backend:
     build:
-      context: ./cti-backend
+      # Gốc của vcs-be-call-center (thư mục cha của deploy/): Dockerfile và mã Laravel
+      context: ..
+      dockerfile: Dockerfile
     image: vcs/cti-backend:${CTI_BACKEND_TAG:-latest}
     container_name: vcs-cti-backend
     restart: always
