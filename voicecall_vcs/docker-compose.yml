@@ -25,6 +25,10 @@ services:
       - RTP_END=${RTP_END:-20000}
       - PBX_EXTERNAL_IP=${PBX_EXTERNAL_IP:-}
       - PBX_LOCAL_NETS=${PBX_LOCAL_NETS:-}
+      - WEBRTC_EXTENSIONS=${WEBRTC_EXTENSIONS:-}
+      - WEBRTC_WSS_PORT=${WEBRTC_WSS_PORT:-8089}
+      - WEBRTC_CERT_FILE=${WEBRTC_CERT_FILE:-}
+      - WEBRTC_KEY_FILE=${WEBRTC_KEY_FILE:-}
     volumes:
       # Persistent Asterisk, FreePBX, MariaDB (local asterisk + asteriskcdrdb) & Web directories
       - ${DATA_DIR:-/data/voicecall}/var/lib/asterisk:/var/lib/asterisk

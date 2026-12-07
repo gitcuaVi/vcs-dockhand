@@ -120,6 +120,110 @@ elif [ -s "$NAT_CONF" ] && head -n 1 "$NAT_CONF" | grep -qF "$NAT_MARKER"; then
     echo "[Init] PBX_EXTERNAL_IP is empty: cleared generated $NAT_CONF"
 fi
 
+# WebRTC (WSS gốc của Asterisk), dựng lại từ biến môi trường mỗi lần khởi động vào các khối có đánh dấu,
+# nên các dòng viết tay trong cùng file được giữ nguyên. WEBRTC_EXTENSIONS rỗng thì các khối bị xoá.
+#   WEBRTC_EXTENSIONS : máy nhánh đăng ký từ trình duyệt, ví dụ "2000-2004,2008"
+#   WEBRTC_WSS_PORT   : cổng HTTPS/WSS của Asterisk (mặc định 8089)
+#   WEBRTC_CERT_FILE / WEBRTC_KEY_FILE : chuỗi chứng chỉ và khóa riêng của tên miền WSS (đường dẫn trong container).
+#                       Để trống thì giữ chứng chỉ mặc định của FreePBX.
+AST_ETC=${AST_ETC:-/etc/asterisk}
+
+# set_managed_block FILE ID CONTENT: thay khối đánh dấu ID trong FILE bằng CONTENT (CONTENT rỗng thì xoá khối).
+set_managed_block() {
+    local file=$1 id=$2 content=$3
+    local begin="; BEGIN managed-by-start.sh ${id}"
+    local end="; END managed-by-start.sh ${id}"
+    touch "$file"
+    # Bỏ khối cũ và các dòng trống cuối file để mỗi lần chạy cho cùng một kết quả
+    awk -v b="$begin" -v e="$end" '
+        $0 == b { skip = 1; next }
+        $0 == e { skip = 0; next }
+        skip { next }
+        /^[[:space:]]*$/ { blanks++; next }
+        { while (blanks > 0) { print ""; blanks-- } print }
+    ' "$file" > "${file}.tmp"
+    cat "${file}.tmp" > "$file"
+    rm -f "${file}.tmp"
+    if [ -n "$content" ]; then
+        [ -s "$file" ] && echo >> "$file"
+        printf '%s\n%s\n%s\n' "$begin" "$content" "$end" >> "$file"
+    fi
+    chown asterisk:asterisk "$file" 2>/dev/null || true
+    chmod 664 "$file" 2>/dev/null || true
+}
+
+# expand_extension_list "2000-2002,2008": in mỗi máy nhánh một dòng; mục sai định dạng bị bỏ qua kèm cảnh báo.
+expand_extension_list() {
+    local item first last
+    for item in $(echo "$1" | tr ',' ' '); do
+        case "$item" in
+            *-*)
+                first=${item%-*}
+                last=${item#*-}
+                if [[ "$first" =~ ^[0-9]+$ && "$last" =~ ^[0-9]+$ && "$first" -le "$last" ]]; then
+                    seq "$first" "$last"
+                else
+                    echo "[WARNING] WEBRTC_EXTENSIONS: ignoring '${item}'" >&2
+                fi
+                ;;
+            *)
+                if [[ "$item" =~ ^[0-9]+$ ]]; then
+                    echo "$item"
+                else
+                    echo "[WARNING] WEBRTC_EXTENSIONS: ignoring '${item}'" >&2
+                fi
+                ;;
+        esac
+    done
+}
+
+render_webrtc_config() {
+    local wss_port=${WEBRTC_WSS_PORT:-8089}
+    local exts endpoints="" http="" transport=""
+    local transport_file="${AST_ETC}/pjsip.transports_custom.conf"
+
+    exts=$(expand_extension_list "${WEBRTC_EXTENSIONS:-}")
+
+    if [ -n "$exts" ]; then
+        endpoints=$(for ext in $exts; do printf '[%s](+)\nwebrtc=yes\n' "$ext"; done)
+        http=$(printf 'enabled=yes\ntlsenable=yes\ntlsbindaddr=0.0.0.0:%s' "$wss_port")
+
+        if [ -n "${WEBRTC_CERT_FILE:-}" ] && [ -n "${WEBRTC_KEY_FILE:-}" ]; then
+            if [ -s "$WEBRTC_CERT_FILE" ] && [ -s "$WEBRTC_KEY_FILE" ]; then
+                chown asterisk:asterisk "$WEBRTC_CERT_FILE" "$WEBRTC_KEY_FILE" 2>/dev/null || true
+                chmod 600 "$WEBRTC_KEY_FILE" 2>/dev/null || true
+                http=$(printf '%s\ntlscertfile=%s\ntlsprivatekey=%s' "$http" "$WEBRTC_CERT_FILE" "$WEBRTC_KEY_FILE")
+            else
+                echo "[WARNING] WEBRTC_CERT_FILE / WEBRTC_KEY_FILE not found: keeping the default HTTPS certificate."
+            fi
+        fi
+    fi
+
+    set_managed_block "${AST_ETC}/pjsip.endpoint_custom_post.conf" webrtc-endpoints "$endpoints"
+    set_managed_block "${AST_ETC}/http_custom.conf" webrtc-http "$http"
+
+    # Transport wss: bỏ qua nếu đã có khối viết tay (tránh khai báo trùng)
+    set_managed_block "$transport_file" webrtc-wss ""
+    if [ -n "$exts" ]; then
+        if grep -qE '^[[:space:]]*protocol[[:space:]]*=[[:space:]]*wss' "$transport_file"; then
+            echo "[WARNING] $transport_file already defines a wss transport by hand; not adding one."
+        else
+            transport=$(printf '[0.0.0.0-wss]\ntype=transport\nprotocol=wss\nbind=0.0.0.0')
+            if [ -n "${PBX_EXTERNAL_IP:-}" ]; then
+                transport=$(printf '%s\nexternal_media_address=%s\nexternal_signaling_address=%s' "$transport" "$PBX_EXTERNAL_IP" "$PBX_EXTERNAL_IP")
+                local local_nets
+                local_nets=$(echo "${PBX_LOCAL_NETS:-}" | tr ',' '\n' | sed 's/[[:space:]]//g' | grep -v '^$' | sed 's/^/local_net=/' || true)
+                [ -n "$local_nets" ] && transport=$(printf '%s\n%s' "$transport" "$local_nets")
+            fi
+            set_managed_block "$transport_file" webrtc-wss "$transport"
+        fi
+        echo "[Init] WebRTC enabled for extensions: $(echo "$exts" | tr '\n' ' ')(WSS port ${wss_port})"
+    else
+        echo "[Init] WEBRTC_EXTENSIONS is empty: WebRTC blocks removed"
+    fi
+}
+render_webrtc_config
+
 # Ensure modules.conf exists and enforces cdr_csv.so + cdr_custom.so
 if [ ! -s /etc/asterisk/modules.conf ]; then
     echo "[Init] Creating /etc/asterisk/modules.conf..."
