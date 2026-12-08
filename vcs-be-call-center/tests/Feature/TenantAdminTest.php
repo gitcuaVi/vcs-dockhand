@@ -66,7 +66,10 @@ final class TenantAdminTest extends TestCase
             ->assertJsonPath('data.freshdesk.token_hint', '…ABCD')
             ->assertJsonPath('data.pbx.incoming.0.did', '02873000593')
             ->assertJsonPath('data.pbx.outbound', ['02873000593'])
-            ->assertJsonPath('data.pbx.contexts', ['from-ccviettel']);
+            ->assertJsonMissingPath('data.general.did')
+            ->assertJsonMissingPath('data.general.fixed_provider')
+            ->assertJsonMissingPath('data.general.contextout')
+            ->assertJsonMissingPath('data.pbx.contexts');
         $this->assertContains('SIP Softphone', $response->json('data.missing'));
         $this->assertContains('Webhook micti', $response->json('data.missing'));
         $this->assertStringNotContainsString(self::OLD_KEY, $response->getContent());
@@ -77,15 +80,14 @@ final class TenantAdminTest extends TestCase
     public function saves_general_info_and_logs_history(): void
     {
         $this->putJson('/api/v1/cti-admin/tenant/general', [
-            'group_name' => 'POC TPLUS', 'did' => ['1900638039'], 'fixed_number' => ['02873000593', '19006720'], 'fixed_provider' => 'CMC',
-            'voice_mail_context' => 'voicebox-tplus', 'contextout' => 'from-ccviettel', 'connector_server' => 'voice_server_1',
+            'group_name' => 'POC TPLUS', 'fixed_number' => ['02873000593', '19006720'],
+            'voice_mail_context' => 'voicebox-tplus', 'connector_server' => 'voice_server_1',
             'recording_url' => 'https://rec.example.test',
         ], $this->headers())->assertOk();
 
         $group = DB::table('groups')->where('id', 1)->first();
-        $this->assertSame(['POC TPLUS', '1900638039', 'voice_server_1', 'https://rec.example.test/'], [$group->groupName, $group->did, $group->connector_server, $group->recording_url]);
+        $this->assertSame(['POC TPLUS', 'voicebox-tplus', 'voice_server_1', 'https://rec.example.test/'], [$group->groupName, $group->voice_mail_context, $group->connector_server, $group->recording_url]);
         $this->assertSame('["02873000593","19006720"]', DB::table('group_hotline')->where('groupId', 1)->value('fixed_number'));
-        $this->assertSame('CMC', DB::table('group_hotline')->where('groupId', 1)->value('fixed_provider'));
         $history = DB::table('data_history')->where('action_type', 'group')->first();
         $this->assertStringContainsString('groupName', $history->text);
         Http::assertSent(fn (ClientRequest $r): bool => str_starts_with($r->url(), 'http://micti.test:3002/restartWebhook'));
@@ -97,14 +99,30 @@ final class TenantAdminTest extends TestCase
         DB::table('group_hotline')->insert(['groupId' => 2, 'extensions' => '9000', 'fixed_number' => '["19003017"]', 'status' => 'publish']);
 
         $this->putJson('/api/v1/cti-admin/tenant/general', [
-            'group_name' => 'POC', 'fixed_number' => ['19003017'], 'fixed_provider' => 'CMC', 'connector_server' => 'khong_co',
-            'recording_url' => 'ftp://x', 'contextout' => 'bad context;',
+            'group_name' => 'POC', 'fixed_number' => ['19003017'], 'connector_server' => 'khong_co',
+            'recording_url' => 'ftp://x', 'voice_mail_context' => 'bad context;',
         ], $this->headers())->assertStatus(422)
             ->assertJsonFragment(['Số gọi vào đang thuộc tenant khác: 19003017.'])
             ->assertJsonFragment(['Địa chỉ máy chủ ghi âm phải là URL http / https.'])
-            ->assertJsonFragment(['Context gọi ra chỉ gồm chữ, số, dấu _ . - (tối đa 100 ký tự).']);
+            ->assertJsonFragment(['Voice mail context chỉ gồm chữ, số, dấu _ . - (tối đa 100 ký tự).']);
         $this->assertSame('POC', DB::table('groups')->where('id', 1)->value('groupName'));
         $this->assertSame(0, DB::table('data_history')->count());
+    }
+
+    #[Test]
+    public function ignores_removed_fields_sent_by_older_app_versions(): void
+    {
+        $before = DB::table('groups')->where('id', 1)->first();
+        $providerBefore = DB::table('group_hotline')->where('groupId', 1)->value('fixed_provider');
+
+        $this->putJson('/api/v1/cti-admin/tenant/general', [
+            'group_name' => 'POC', 'connector_server' => 'voice_server_1', 'recording_url' => 'https://rec.example.test',
+            'fixed_number' => ['02873000593'], 'did' => ['1900638039'], 'fixed_provider' => 'CMC', 'contextout' => 'from-other',
+        ], $this->headers())->assertOk();
+
+        $after = DB::table('groups')->where('id', 1)->first();
+        $this->assertSame([$before->did, $before->contextout], [$after->did, $after->contextout]);
+        $this->assertSame($providerBefore, DB::table('group_hotline')->where('groupId', 1)->value('fixed_provider'));
     }
 
     #[Test]

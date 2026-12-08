@@ -48,11 +48,8 @@ final class TenantConfigService
         $data = [
             'general' => [
                 'group_name' => (string) ($group->groupName ?? ''),
-                'did' => self::splitList($group->did ?? null),
                 'fixed_number' => array_values(array_map('strval', self::jsonArray($hotline->fixed_number ?? null))),
-                'fixed_provider' => (string) ($hotline->fixed_provider ?? ''),
                 'voice_mail_context' => (string) ($group->voice_mail_context ?? ''),
-                'contextout' => (string) ($group->contextout ?? ''),
                 'connector_server' => (string) ($group->connector_server ?? ''),
                 'recording_url' => (string) ($group->recording_url ?? ''),
             ],
@@ -100,13 +97,11 @@ final class TenantConfigService
 
         $groupValues = [
             'groupName' => $v['groupName'],
-            'did' => $v['did'] === [] ? null : implode(',', $v['did']),
             'voice_mail_context' => $v['voice_mail_context'] ?: null,
-            'contextout' => $v['contextout'] ?: null,
             'connector_server' => $v['connector_server'],
             'recording_url' => $v['recording_url'],
         ];
-        $hotlineValues = ['fixed_number' => json_encode($v['fixed_number']), 'fixed_provider' => $v['fixed_provider']];
+        $hotlineValues = ['fixed_number' => json_encode($v['fixed_number'])];
         $this->update($tenantId, $groupValues, $actor, $hotlineValues);
 
         return [];
@@ -313,17 +308,16 @@ final class TenantConfigService
     /**
      * Danh mục từ tổng đài FreePBX: số gọi vào, số gọi ra, context gọi ra (chỉ đọc).
      *
-     * @return array{incoming: array<int, array{did: string, description: string}>, outbound: array<int, string>, contexts: array<int, string>, error: string}
+     * @return array{incoming: array<int, array{did: string, description: string}>, outbound: array<int, string>, error: string}
      */
     private function pbxCatalog(): array
     {
-        $catalog = ['incoming' => [], 'outbound' => [], 'contexts' => [], 'error' => ''];
+        $catalog = ['incoming' => [], 'outbound' => [], 'error' => ''];
         try {
             $pbx = DB::connection((string) config('mibe.pbx_connection'));
             $catalog['incoming'] = $pbx->table('incoming')->where('extension', '<>', '')->orderBy('extension')->get(['extension', 'description'])
                 ->map(static fn (object $r): array => ['did' => (string) $r->extension, 'description' => (string) $r->description])->all();
             $catalog['outbound'] = $pbx->table('outbound_routes')->where('outcid', '<>', '')->pluck('outcid')->map(static fn ($v): string => (string) $v)->unique()->values()->all();
-            $catalog['contexts'] = $pbx->table('sip')->where('keyword', 'context')->distinct()->pluck('data')->map(static fn ($v): string => (string) $v)->values()->all();
         } catch (Throwable $e) {
             Log::warning('[TenantConfig] Không đọc được danh mục tổng đài: '.$e->getMessage());
             $catalog['error'] = 'Không đọc được dữ liệu tổng đài.';
@@ -372,13 +366,5 @@ final class TenantConfigService
         $decoded = json_decode((string) $raw, true);
 
         return is_array($decoded) ? $decoded : [];
-    }
-
-    /**
-     * @return array<int, string>
-     */
-    private static function splitList(mixed $raw): array
-    {
-        return array_values(array_filter(array_map('trim', explode(',', (string) $raw)), 'strlen'));
     }
 }

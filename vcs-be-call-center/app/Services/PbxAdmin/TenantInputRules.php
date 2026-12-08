@@ -24,8 +24,6 @@ final class TenantInputRules
 
     private const NAME_MAX_LENGTH = 255;
 
-    private const PROVIDER_MAX_LENGTH = 20;
-
     /**
      * @param  array<string, mixed>  $in
      * @param  array<int, string>  $connectors  giá trị connector_server hợp lệ
@@ -38,19 +36,12 @@ final class TenantInputRules
         if ($name === '' || mb_strlen($name) > self::NAME_MAX_LENGTH) {
             $errors[] = 'Tên tenant bắt buộc, tối đa '.self::NAME_MAX_LENGTH.' ký tự.';
         }
-        [$did, $didError] = self::numberList($in['did'] ?? [], 'DID');
         [$fixed, $fixedError] = self::numberList($in['fixed_number'] ?? [], 'Số gọi vào');
-        $errors = array_merge($errors, array_filter([$didError, $fixedError]));
+        $errors = array_merge($errors, array_filter([$fixedError]));
 
-        $provider = trim((string) ($in['fixed_provider'] ?? ''));
-        if ($fixed !== [] && ($provider === '' || mb_strlen($provider) > self::PROVIDER_MAX_LENGTH)) {
-            $errors[] = 'Có số gọi vào thì phải chọn nhà mạng (tối đa '.self::PROVIDER_MAX_LENGTH.' ký tự).';
-        }
-        foreach (['voice_mail_context' => 'Voice mail context', 'contextout' => 'Context gọi ra'] as $key => $label) {
-            $value = trim((string) ($in[$key] ?? ''));
-            if ($value !== '' && preg_match(self::CONTEXT_PATTERN, $value) !== 1) {
-                $errors[] = "{$label} chỉ gồm chữ, số, dấu _ . - (tối đa 100 ký tự).";
-            }
+        $voiceMail = trim((string) ($in['voice_mail_context'] ?? ''));
+        if ($voiceMail !== '' && preg_match(self::CONTEXT_PATTERN, $voiceMail) !== 1) {
+            $errors[] = 'Voice mail context chỉ gồm chữ, số, dấu _ . - (tối đa 100 ký tự).';
         }
         $connector = trim((string) ($in['connector_server'] ?? ''));
         if (! in_array($connector, $connectors, true)) {
@@ -63,11 +54,8 @@ final class TenantInputRules
 
         return [[
             'groupName' => $name,
-            'did' => $did,
             'fixed_number' => $fixed,
-            'fixed_provider' => $fixed === [] ? '' : $provider,
-            'voice_mail_context' => trim((string) ($in['voice_mail_context'] ?? '')),
-            'contextout' => trim((string) ($in['contextout'] ?? '')),
+            'voice_mail_context' => $voiceMail,
             'connector_server' => $connector,
             'recording_url' => $recording === '' ? '' : rtrim($recording, '/').'/',
         ], $errors];
