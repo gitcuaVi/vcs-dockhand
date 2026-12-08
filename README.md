@@ -7,7 +7,7 @@ Repo này chứa các dịch vụ backend, sắp theo đúng cấu trúc của c
 | `vcs-ami-call-center/` | vcs-ami-call-center | Tổng đài Asterisk 22 + FreePBX 17 | 5060 (UDP/TCP), WSS 8089 (TCP), RTP 10000-20000 (UDP) |
 | `vcs-be-call-center/` | vcs-be-call-center | REST API CTI (Laravel) | 8182 |
 | `vcs-be-call-center/docker-compose.yml` | vcs-be-call-center | Compose stack CTI (cạnh Dockerfile) | |
-| `vcs-be-call-center/deploy/` | vcs-be-call-center | Phần phụ của stack CTI: nginx, MariaDB init, micti, `.env.example` | |
+| `vcs-be-call-center/deploy/` | vcs-be-call-center | Phần phụ của stack CTI: nginx, micti, `.env.example` | |
 | `vcs-be-call-center/deploy/node-connector/` | vcs-be-call-center | micti: sự kiện cuộc gọi và giám sát hàng đợi (WebSocket) | 3001, 3002 |
 
 Mỗi nơi có `.env.example`. Giá trị thật khai trong Dockhand (hoặc `.env` cạnh compose khi chạy tay). Không commit `.env`.
@@ -31,4 +31,4 @@ Sau lần chạy đầu (đã thử: tạo đủ 30 bảng trong `cti_tplus`):
 docker exec -u www-data vcs-cti-backend php artisan migrate --force
 ```
 
-Rồi nạp bảng `groups`, `group_hotline` (lấy từ Mitek) vào DB `contact_popup_prod` của micti. DB này đã được tạo sẵn nhưng trống.
+micti đọc bảng `groups`, `group_hotline` từ chính DB của cti-backend (`cti_tplus`), do lệnh migrate tạo. Không cần DB riêng cho micti.

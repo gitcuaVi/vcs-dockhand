@@ -1,7 +1,7 @@
 # Stack Dockhand: cti-backend + nginx + micti + MariaDB.
 # Tổng đài Asterisk chạy stack riêng: vcs-ami-call-center/docker-compose.yml (network host, privileged).
 # File này nằm ở gốc vcs-be-call-center (cạnh Dockerfile): Dockhand chỉ chép thư mục chứa file compose,
-# nên mọi thứ cần build (Dockerfile, deploy/nginx, deploy/mariadb, deploy/node-connector) phải nằm dưới thư mục này.
+# nên mọi thứ cần build (Dockerfile, deploy/nginx, deploy/node-connector) phải nằm dưới thư mục này.
 # Trên Dockhand đặt đường dẫn compose là vcs-be-call-center/docker-compose.yml.
 # Mọi giá trị cấu hình lấy từ biến môi trường (khai trong Dockhand hoặc file .env cạnh compose).
 # Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
@@ -26,7 +26,6 @@ services:
       --collation-server=utf8mb4_unicode_ci
     volumes:
       - mariadb-data:/var/lib/mysql
-      - ./deploy/mariadb/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -160,12 +159,12 @@ services:
     environment:
       TZ: *tz
       NODE_ENV: production
-      # DB chứa bảng groups, group_hotline (micti chỉ đọc)
+      # DB chứa bảng groups, group_hotline (micti chỉ đọc): cùng DB với cti-backend, mặc định cti_tplus
       DB_HOST: ${MICTI_DB_HOST:-mariadb}
       DB_PORT: ${MICTI_DB_PORT:-3306}
       DB_USER: ${MICTI_DB_USER:-${CTI_DB_USER}}
       DB_PASS: ${MICTI_DB_PASSWORD:-${CTI_DB_PASSWORD}}
-      DB_DATABASE: ${MICTI_DB_NAME:-contact_popup_prod}
+      DB_DATABASE: ${MICTI_DB_NAME:-${CTI_DB_NAME:-cti_tplus}}
       # AMI
       AMI_HOST: ${PBX_HOST}
       AMI_PORT: ${AMI_PORT:-5038}
