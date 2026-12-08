@@ -25,7 +25,8 @@ RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction --pr
 
 COPY . .
 RUN composer dump-autoload --optimize --no-dev \
- && chown -R www-data:www-data storage bootstrap/cache
+ && mkdir -p public/uploads/recordings \
+ && chown -R www-data:www-data storage bootstrap/cache public/uploads/recordings
 
 # Cấu hình PHP bảo mật (open_basedir, disable_functions) áp sau cùng: nếu áp sớm sẽ chặn Composer lúc build
 COPY docker/php.ini "$PHP_INI_DIR/conf.d/zz-cti.ini"
