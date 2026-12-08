@@ -92,6 +92,8 @@ services:
       CTI_TENANT_NAME: ${CTI_TENANT_NAME:-}
       CTI_FRESHDESK_CUSTOM_DOMAINS: ${CTI_FRESHDESK_CUSTOM_DOMAINS:-}
       CTI_RECORDING_HOSTS: ${CTI_RECORDING_HOSTS:-}
+      # Máy chủ file ghi âm của tổng đài (cổng RECORDING_PORT), nơi cti-backend tải WAV về để chuyển sang OGG
+      RECORDING_URL: ${RECORDING_URL:-}
       # micti (tên dịch vụ trong stack)
       MICTI_HOST: micti
       MICTI_PORT: 3001
