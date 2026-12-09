@@ -35,6 +35,12 @@ final class AssignTicketCheckTest extends TestCase
         });
         $this->seedTenantAndAgent();
         DB::table('groups')->where('id', 1)->update(['config' => json_encode(['domain' => self::DOMAIN, 'api_key' => 'k'])]);
+        // Kiểm tra cuộc gọi thuộc tenant (finding P1) đọc bảng liên kết trước khi hỏi lại Ticket
+        Schema::create('call_ticket_associations', function (Blueprint $table): void {
+            $table->id();
+            $table->unsignedBigInteger('tenant_id')->default(0);
+            $table->string('call_uniqueid', 64)->unique();
+        });
         Cache::flush();
     }
 

@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Http\Controllers\Managers\CallTicketController;
 use App\Models\CallTicketAssociation;
+use App\Services\MissedCallTenantResolver;
 use App\Services\MissedTicketRetryTracker;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -143,6 +144,8 @@ class SyncMissedCallTickets extends Command
                 'queue' => $this->queueOfCall((string) $assoc->call_uniqueid),
                 'missed_reason' => (string) ($assoc->missed_reason ?: 'NO ANSWER'),
                 'call_time' => (string) $assoc->created_at,
+                // Tenant đã ghi trên liên kết (xử lý đa tenant dùng đúng tenant này khi thử lại)
+                'tenant_id' => (int) ($assoc->tenant_id ?? 0),
             ];
             $state = $tracker->state($call['call_uniqueid'], strtotime((string) $assoc->updated_at) ?: $now);
             if (MissedTicketRetryTracker::isExhausted($state['attempts'])) {
@@ -184,6 +187,41 @@ class SyncMissedCallTickets extends Command
             return 0;
         }
 
+        // Chỉ có 1 tenant dùng hàng đợi: giữ nguyên cách chạy cũ (không truyền tenant).
+        // Từ 2 tenant (finding N4): xác định tenant của từng cuộc nhỡ để dùng đúng Freshdesk, ca trực, blacklist và liên kết;
+        // cuộc không xác định được đúng 1 tenant thì không tự tạo Ticket (tránh tạo nhầm Freshdesk của tenant khác), ghi cảnh báo để xử lý tay.
+        $tenantIds = MissedCallTenantResolver::publishedTenantIds();
+        if (count($tenantIds) > 1) {
+            $guardTracker = new MissedTicketRetryTracker;
+            if (! config('app.missed_call_multi_tenant')) {
+                // Công tắc rào chặn (CTI_MISSED_CALL_MULTI_TENANT=false): tắt xử lý đa tenant, cron chỉ chạy khi có đúng 1 tenant
+                foreach ($calls as $call) {
+                    $guardTracker->alertMultiTenantUnsupported($call, count($tenantIds));
+                }
+                $this->warn('[SyncMissedCallTickets] Có '.count($tenantIds).' tenant dùng hàng đợi và xử lý đa tenant đang tắt: bỏ qua '.count($calls).' cuộc (đã ghi cảnh báo).');
+
+                return 0;
+            }
+
+            $resolvedCalls = [];
+            foreach ($calls as $call) {
+                $callTenantId = (int) ($call['tenant_id'] ?? 0) > 0 ? (int) $call['tenant_id'] : MissedCallTenantResolver::resolve((string) $call['queue']);
+                if ($callTenantId === null) {
+                    $guardTracker->alertTenantUnresolved($call);
+
+                    continue;
+                }
+                $resolvedCalls[] = $call + ['process_tenant' => $callTenantId];
+            }
+            if (count($resolvedCalls) < count($calls)) {
+                $this->warn('[SyncMissedCallTickets] Bỏ qua '.(count($calls) - count($resolvedCalls)).' cuộc không xác định được tenant (đã ghi cảnh báo).');
+            }
+            $calls = $resolvedCalls;
+            if (empty($calls)) {
+                return 0;
+            }
+        }
+
         // Giới hạn tối đa 15 cuộc mỗi phút để bảo vệ an toàn tuyệt đối cho hạn mức API Freshdesk
         $batchLimit = 15;
         $processBatch = array_slice($calls, 0, $batchLimit);
@@ -201,7 +239,9 @@ class SyncMissedCallTickets extends Command
                 $call['customer_phone'],
                 $call['queue'],
                 $call['missed_reason'],
-                $call['call_time']
+                $call['call_time'],
+                null,
+                $call['process_tenant'] ?? null
             );
 
             if (! empty($res['ticket_failed'])) {

@@ -1,0 +1,63 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Support;
+
+use App\Http\Controllers\Managers\CallTicketController;
+use Tests\Feature\CustomerTicketsTest;
+
+/**
+ * CallTicketController với lời gọi Freshdesk (curl) được thay bằng phản hồi giả, ghi lại mọi yêu cầu đã gửi.
+ */
+final class FakeFreshdeskCallTicketController extends CallTicketController
+{
+    /** @var array<int, array{url: string, method: string, data: mixed}> */
+    public array $calls = [];
+
+    /** Trạng thái Freshdesk trả về khi hỏi Ticket (2 = Open, 5 = Closed) */
+    public int $ticketStatus = 2;
+
+    /** true: Freshdesk từ chối tạo Ticket */
+    public bool $failTicketCreate = false;
+
+    private int $nextTicketId = 9001;
+
+    protected function executeCurl($url, $method, $data, $headers)
+    {
+        $this->calls[] = ['url' => (string) $url, 'method' => (string) $method, 'data' => $data];
+
+        if ($method === 'GET' && str_contains((string) $url, '/contacts?')) {
+            return ['code' => 200, 'data' => []];
+        }
+        if ($method === 'POST' && str_ends_with((string) $url, '/contacts')) {
+            return ['code' => 201, 'data' => ['id' => 4242, 'name' => 'Khach', 'phone' => '0901234567']];
+        }
+        if ($method === 'POST' && str_ends_with((string) $url, '/tickets')) {
+            if ($this->failTicketCreate) {
+                return ['code' => 500, 'data' => ['description' => 'loi gia lap']];
+            }
+
+            return ['code' => 201, 'data' => CustomerTicketsTest::ticket($this->nextTicketId++, 4242, 2)];
+        }
+        if ($method === 'GET' && preg_match('#/tickets/(\d+)$#', (string) $url, $m) === 1) {
+            return ['code' => 200, 'data' => CustomerTicketsTest::ticket((int) $m[1], 4242, $this->ticketStatus)];
+        }
+        if ($method === 'PUT' && preg_match('#/tickets/\d+$#', (string) $url) === 1) {
+            return ['code' => 200];
+        }
+
+        return ['code' => 404, 'data' => []];
+    }
+
+    /**
+     * @return array<int, array{url: string, method: string, data: mixed}>
+     */
+    public function requests(string $method, string $urlPattern): array
+    {
+        return array_values(array_filter(
+            $this->calls,
+            static fn (array $call): bool => $call['method'] === $method && preg_match($urlPattern, $call['url']) === 1
+        ));
+    }
+}

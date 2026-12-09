@@ -32,9 +32,10 @@ Route::prefix('v1')->middleware('cti')->group(function (): void {
 
     // 10.2. API Mitek tự xử lý: [method, đường dẫn (giữ nguyên chữ hoa/thường như mibe), quyền bổ sung]
     $mitekApis = [
-        ['post', 'call/addBlacklist', null],
-        ['post', 'call/removeBlacklist', null],
-        ['post', 'call/getBlacklist', null],
+        // Blacklist chỉ có ở tab Lịch sử (Admin, Supervisor), Agent không được chặn / gỡ chặn số (UC-CC-14)
+        ['post', 'call/addBlacklist', 'tab.history'],
+        ['post', 'call/removeBlacklist', 'tab.history'],
+        ['post', 'call/getBlacklist', 'tab.history'],
         ['get', 'groupBySecret/{secret?}', 'tab.settings_view'],
         ['get', 'getQueueBySecret/{secret?}', null],
         ['get', 'getExtensionNameBySecret/{secret?}', null],
@@ -81,7 +82,7 @@ Route::group(['prefix' => 'v1', 'namespace' => 'App\Http\Controllers\Managers', 
         Route::post('/unlink-ticket', 'CallTicketController@unlinkTicket')->name('calls.unlink-ticket');
         Route::post('/create-ticket-and-assign', 'CallTicketController@createTicketAndAssign')->name('calls.create-ticket-and-assign');
         Route::get('/by-ticket/{ticketId}', 'CallTicketController@getCallsByTicket')->name('calls.by-ticket');
-        Route::post('/handle-missed-call', 'CallTicketController@handleMissedCall')->name('calls.handle-missed-call');
+        Route::post('/handle-missed-call', 'CallTicketController@handleMissedCall')->name('calls.handle-missed-call')->middleware('cti.perm:tab.history');
         Route::get('/{call_uniqueid}/recording', 'CallTicketController@getCallRecording')->name('calls.get-recording')->middleware('cti.perm:tab.history|reports.view');
         Route::get('/{call_uniqueid}/recording/download', 'CallTicketController@downloadCallRecording')->name('calls.download-call-recording')->middleware('cti.perm:tab.history|reports.view');
         Route::get('/download-recording', 'CallTicketController@downloadRecording')->name('calls.download-recording')->middleware('cti.perm:tab.history|reports.view');

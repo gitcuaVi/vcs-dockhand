@@ -786,6 +786,80 @@ class CallFlowService
     }
 
     /**
+     * Máy có quyền điều khiển phiên hội nghị không (finding B2): chủ trì hoặc máy đang giữ phiên.
+     * Không tìm thấy phiên thì trả true: khi đó stopConferenceKeepInitialAgent chỉ thao tác trên phòng của chính máy gửi.
+     *
+     * @param  int|string  $sessionIdOrRoomId
+     */
+    public static function isConferenceController($sessionIdOrRoomId, string $extension): bool
+    {
+        $session = self::conferenceSessionByRef($sessionIdOrRoomId);
+        if (! $session) {
+            return true;
+        }
+
+        return self::extensionIn($extension, [$session->from_extension, $session->source_extension, $session->current_owner_extension]);
+    }
+
+    /**
+     * Máy có thuộc phiên hội nghị không (finding B2): chủ trì, máy được mời, máy đang giữ phiên, hoặc đã có trong danh sách
+     * đã rời (app gọi rời phòng sau khi Agent gác máy nên kênh không còn trong ConfBridge, không dùng AMI để xét thành viên).
+     * Không tìm thấy phiên thì trả true: khi đó handleConferenceLeave tự báo không có phiên.
+     *
+     * @param  int|string  $sessionIdOrRoomId
+     */
+    public static function isConferenceParticipant($sessionIdOrRoomId, string $extension): bool
+    {
+        $session = self::conferenceSessionByRef($sessionIdOrRoomId);
+        if (! $session) {
+            return true;
+        }
+
+        $participants = [
+            $session->from_extension, $session->source_extension, $session->target_extension,
+            $session->to_extension, $session->current_owner_extension,
+        ];
+        foreach (is_array($session->left_agents) ? $session->left_agents : [] as $left) {
+            $participants[] = $left['extension'] ?? '';
+        }
+
+        return self::extensionIn($extension, $participants);
+    }
+
+    /**
+     * @param  int|string  $sessionIdOrRoomId
+     */
+    private static function conferenceSessionByRef($sessionIdOrRoomId): ?CallFlowSession
+    {
+        $query = CallFlowSession::where('flow_type', CallFlowSession::FLOW_CONFERENCE);
+        if (is_numeric($sessionIdOrRoomId)) {
+            $query->where('id', (int) $sessionIdOrRoomId);
+        } else {
+            $query->where('room_id', trim((string) $sessionIdOrRoomId));
+        }
+
+        return $query->orderBy('id', 'desc')->first();
+    }
+
+    /**
+     * @param  array<int, mixed>  $candidates
+     */
+    private static function extensionIn(string $extension, array $candidates): bool
+    {
+        $extension = trim($extension);
+        if ($extension === '') {
+            return false;
+        }
+        foreach ($candidates as $candidate) {
+            if (trim((string) $candidate) === $extension) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Dừng hội nghị 3 bên: chỉ loại Agent được mời khỏi ConfBridge,
      * giữ nguyên Agent ban đầu với khách và KHÔNG cấp popup ticket.
      *

@@ -36,6 +36,7 @@ class CallTicketAssociation extends BaseModel
         'reassign_reason',
         'reassigned_by',
         'freshdesk_note_id',
+        'tenant_id',
         'created_at',
     ];
 

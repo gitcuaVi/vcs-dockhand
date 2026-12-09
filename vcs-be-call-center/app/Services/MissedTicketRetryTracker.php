@@ -32,6 +32,10 @@ final class MissedTicketRetryTracker
 
     private const CACHE_TTL_SECONDS = 10800;
 
+    private const TENANT_GUARD_CACHE_PREFIX = 'missed_ticket_tenant_guard:';
+
+    private const TENANT_UNRESOLVED_CACHE_PREFIX = 'missed_ticket_tenant_unresolved:';
+
     /** Tổng số lần được tạo (lần đầu + số lần thử lại) */
     public static function maxAttempts(): int
     {
@@ -118,6 +122,52 @@ final class MissedTicketRetryTracker
         }
         self::logManualAlert($callId, $attempts, self::context($call, $attempts, ''));
         Cache::put(self::CACHE_PREFIX.$callId, ['attempts' => $attempts, 'last' => $lastAttemptTs, 'alerted' => true], self::CACHE_TTL_SECONDS);
+    }
+
+    /**
+     * Có từ 2 tenant dùng hàng đợi: cron chưa chọn được Freshdesk theo tenant nên không tự tạo Ticket (finding N4).
+     * Cảnh báo ERROR một lần cho mỗi cuộc, không ghi số khách.
+     *
+     * @param  array  $call  call_uniqueid, call_time, queue
+     */
+    public function alertMultiTenantUnsupported(array $call, int $tenantCount): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        if (! Cache::add(self::TENANT_GUARD_CACHE_PREFIX.$callId, 1, self::CACHE_TTL_SECONDS)) {
+            return;
+        }
+
+        Log::channel(self::LOG_CHANNEL)->error(
+            "CHƯA HỖ TRỢ ĐA TENANT: cuộc nhỡ {$callId} không được tự tạo Ticket vì hệ thống có {$tenantCount} tenant dùng hàng đợi, cần tạo Ticket thủ công",
+            array_filter([
+                'ma_cuoc_goi' => $callId,
+                'gio_goi' => (string) ($call['call_time'] ?? ''),
+                'hang_doi' => (string) ($call['queue'] ?? ''),
+            ], fn ($v) => $v !== '')
+        );
+    }
+
+    /**
+     * Nhiều tenant dùng hàng đợi nhưng số hàng đợi của cuộc nhỡ không khớp đúng 1 tenant: không tự tạo Ticket (finding N4).
+     * Cảnh báo ERROR một lần cho mỗi cuộc, không ghi số khách.
+     *
+     * @param  array  $call  call_uniqueid, call_time, queue
+     */
+    public function alertTenantUnresolved(array $call): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        if (! Cache::add(self::TENANT_UNRESOLVED_CACHE_PREFIX.$callId, 1, self::CACHE_TTL_SECONDS)) {
+            return;
+        }
+
+        Log::channel(self::LOG_CHANNEL)->error(
+            "KHÔNG XÁC ĐỊNH ĐƯỢC TENANT: cuộc nhỡ {$callId} (hàng đợi ".((string) ($call['queue'] ?? '?')).') không khớp đúng một tenant, không tự tạo Ticket, cần tạo Ticket thủ công hoặc sửa cấu hình hàng đợi / hotline của tenant',
+            array_filter([
+                'ma_cuoc_goi' => $callId,
+                'gio_goi' => (string) ($call['call_time'] ?? ''),
+                'hang_doi' => (string) ($call['queue'] ?? ''),
+            ], fn ($v) => $v !== '')
+        );
     }
 
     private static function logManualAlert(string $callId, int $attempts, array $context): void

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Http\Middleware\CtiAuth;
 use App\Models\FreshdeskConfig;
 use App\Models\Group;
 use App\Models\UserCtiLog;
 use App\Services\AsteriskAmiService;
 use App\Services\Mibe\MictiClient;
+use App\Services\MitekNative\SharedTables;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
@@ -26,6 +28,8 @@ final class ExtensionAssignmentController extends Controller
     public const EXTENSION_IN_USE = 'extension_in_use';
 
     private const AGENT_NOT_FOUND = 'Không tìm thấy nhân viên này trong tenant.';
+
+    private const OWN_ACCOUNT_ONLY = 'Chỉ đổi được máy nhánh của chính tài khoản đang đăng nhập.';
 
     public function __construct(private readonly MictiClient $micti) {}
 
@@ -48,6 +52,17 @@ final class ExtensionAssignmentController extends Controller
             ->first();
         if (! $check) {
             return $this->reply(406, self::AGENT_NOT_FOUND);
+        }
+
+        // Hotdesk chỉ đổi máy của chính tài khoản đang đăng nhập (finding T3): danh tính trong body phải khớp token
+        $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        if (isset($claims['sub']) && (int) $claims['sub'] !== (int) $check->id) {
+            \Log::warning("[updateUserCTI] Từ chối: tài khoản {$claims['sub']} đổi máy nhánh của tài khoản {$check->id}");
+
+            return $this->reply(403, self::OWN_ACCOUNT_ONLY);
+        }
+        if (! $this->tenantHasExtension((int) $check->groupId, $extension)) {
+            return $this->reply(406, "Máy nhánh {$extension} không thuộc tổng đài của bạn. Vui lòng chọn máy nhánh khác.");
         }
 
         // Kiểm tra trùng và ghi trong cùng giao dịch, khóa các dòng của tenant: hai người chọn cùng máy nhánh cùng lúc không thể cùng lọt
@@ -137,6 +152,20 @@ final class ExtensionAssignmentController extends Controller
         }
 
         return $this->reply(200, 'Update success');
+    }
+
+    /**
+     * Máy nhánh có nằm trong danh sách máy nhánh (group_hotline.extensions) của tenant không.
+     */
+    private function tenantHasExtension(int $tenantId, string $extension): bool
+    {
+        foreach (SharedTables::table('group_hotline')->where('groupId', $tenantId)->pluck('extensions') as $list) {
+            if (in_array($extension, array_map('trim', explode(',', (string) $list)), true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

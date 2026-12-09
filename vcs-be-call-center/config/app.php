@@ -75,6 +75,10 @@ return [
     // Để trống thì dùng APP_KEY. Đổi khoá làm mọi link ghi âm cũ hết hiệu lực.
     'recording_link_secret' => env('RECORDING_LINK_SECRET'),
 
+    // Cron cuộc nhỡ khi có từ 2 tenant dùng hàng đợi (finding N4): true = xác định tenant theo hàng đợi / hotline và tạo Ticket
+    // đúng tenant; false (rào chặn khẩn) = không tự tạo Ticket khi có từ 2 tenant, chỉ cảnh báo. Có đúng 1 tenant thì không ảnh hưởng.
+    'missed_call_multi_tenant' => filter_var(env('CTI_MISSED_CALL_MULTI_TENANT', true), FILTER_VALIDATE_BOOLEAN),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

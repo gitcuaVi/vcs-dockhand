@@ -65,6 +65,14 @@ class CallTicketController extends Controller
     /** Số dòng CDR thô đọc tối đa khi xuất file Lịch sử (cũng là trần của raw_limit) */
     private const HISTORY_EXPORT_RAW_LIMIT = 10000;
 
+    private const MONITORING_ACTION_DENIED = 'Tài khoản không có quyền thực hiện thao tác giám sát này.';
+
+    private const CONFERENCE_NOT_PARTICIPANT = 'Máy nhánh này không thuộc phiên hội nghị.';
+
+    private const CONFERENCE_NOT_CONTROLLER = 'Chỉ máy chủ trì mới dừng được hội nghị này.';
+
+    private const CALL_NOT_FOUND = 'Không tìm thấy cuộc gọi này. Vui lòng tải lại Lịch sử cuộc gọi rồi thử lại.';
+
     private const CALL_NOT_READY = 'Tổng đài chưa ghi nhận xong cuộc gọi này. Vui lòng thử lại sau ít phút, hoặc gán Ticket ở tab Lịch sử cuộc gọi.';
 
     private const AMBIGUOUS_CALL = 'Có nhiều cuộc gọi cùng lúc nên chưa xác định được đúng cuộc gọi. Vui lòng gán Ticket ở tab Lịch sử cuộc gọi.';
@@ -85,9 +93,12 @@ class CallTicketController extends Controller
         $authHeader = $request->header('Authorization');
         if (! empty($authHeader) && preg_match('/Bearer\s+(.*)$/i', $authHeader, $matches)) {
             $token = $matches[1];
-            // Đối chiếu token session nếu hệ thống có lưu JWT
+            // Token CTI đã được middleware xác thực: tenant là tenant trong token (finding N4), không phải tenant đầu tiên
             if (! empty($token)) {
-                return Group::first(); // Fallback tenant mặc định
+                $tokenTenantId = CurrentTenant::fromToken();
+                $tokenGroup = $tokenTenantId !== null ? Group::find($tokenTenantId) : null;
+
+                return $tokenGroup ?: Group::first(); // Không có thông tin tenant trong token: tenant mặc định
             }
         }
 
@@ -99,7 +110,7 @@ class CallTicketController extends Controller
      * Lấy thông tin xác thực Freshdesk (Domain & API Key):
      * Ưu tiên: Request param -> CSDL (bảng groups.config / freshdesk_config) -> Fallback credentials hệ thống
      */
-    private function getFreshdeskCredentials(?Request $request = null)
+    private function getFreshdeskCredentials(?Request $request = null, ?int $tenantId = null)
     {
         $reqDomain = $request ? ($request->input('domain') ?: $request->input('freshdesk_domain')) : null;
         $reqApiKey = $request ? ($request->input('api_key') ?: $request->input('apiKey') ?: $request->input('freshdesk_api_key')) : null;
@@ -112,8 +123,11 @@ class CallTicketController extends Controller
         }
 
         try {
-            $tenant = $request ? $this->authenticateTenant($request) : (Group::find(1) ?: Group::whereNotNull('config')->where('config', '<>', '')->first());
-            if (! $tenant || empty($tenant->config)) {
+            // Tenant truyền tường minh (cron cuộc nhỡ): chỉ lấy Freshdesk của đúng tenant đó, không rơi sang tenant khác (finding N4)
+            $tenant = $tenantId !== null
+                ? Group::find($tenantId)
+                : ($request ? $this->authenticateTenant($request) : (Group::find(1) ?: Group::whereNotNull('config')->where('config', '<>', '')->first()));
+            if ($tenantId === null && (! $tenant || empty($tenant->config))) {
                 $tenant = Group::whereNotNull('config')->where('config', '<>', '')->first();
             }
             if ($tenant && ! empty($tenant->config)) {
@@ -147,7 +161,7 @@ class CallTicketController extends Controller
     /**
      * Thực thi cURL gọi API Freshdesk chuẩn xác, trực tiếp và an toàn
      */
-    private function executeCurl($url, $method, $data, $headers)
+    protected function executeCurl($url, $method, $data, $headers)
     {
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
@@ -564,6 +578,10 @@ class CallTicketController extends Controller
             ], 406);
         }
 
+        if (! $this->canLinkCallToTenant($uniqueId) || ! $this->canManageCall($request, $uniqueId)) {
+            return $this->callNotFoundResponse($uniqueId);
+        }
+
         // Hỏi lại Ticket trên Freshdesk trước khi gán (ADR-0020): đã xóa / spam / không tồn tại thì báo Agent và bỏ khỏi bản sao;
         // Resolved / Closed vẫn cho gán (Lịch sử gán cuộc cũ vào Ticket đã xong) nhưng cập nhật bản sao để không còn gợi ý
         $missingTicket = $this->checkTicketBeforeAssign((int) $request->input('groupId', 1), (string) $ticketId);
@@ -681,6 +699,9 @@ class CallTicketController extends Controller
         if (! $record || empty($record->ticket_id)) {
             return response(['code' => 406, 'message' => 'Cuộc gọi này chưa có Ticket liên kết để gỡ.'], 406);
         }
+        if (! $this->canManageCall($request, (string) $uniqueId, (string) $record->agent_extension)) {
+            return $this->callNotFoundResponse((string) $uniqueId);
+        }
 
         $record->previous_ticket_id = $record->ticket_id;
         $record->ticket_id = null;
@@ -788,7 +809,11 @@ class CallTicketController extends Controller
             }
         }
 
-        $lockName = 'cti_ticket_'.substr(hash('sha256', $uniqueId), 0, 40);
+        if (! $this->canLinkCallToTenant($uniqueId) || ! $this->canManageCall($request, $uniqueId)) {
+            return $this->callNotFoundResponse($uniqueId);
+        }
+
+        $lockName ='cti_ticket_'.substr(hash('sha256', $uniqueId), 0, 40);
         $lockRow = DB::selectOne('SELECT GET_LOCK(?, 10) AS acquired', [$lockName]);
         if (! $lockRow || (int) $lockRow->acquired !== 1) {
             return response([
@@ -1266,10 +1291,115 @@ class CallTicketController extends Controller
             return true;
         }
 
-        $numbers = $this->tenantPhoneNumbers($tenantId);
-        if ($numbers === []) {
+        return $this->cdrLegsMatch($uniqueId, fn (): array => $this->tenantPhoneNumbers($tenantId)) === true;
+    }
+
+    /**
+     * Có được gán Ticket vào cuộc gọi này không (finding P1): chặn cuộc gọi của tenant khác.
+     * Chỉ chặn khi có bằng chứng: tenant khác đã liên kết, hoặc CDR có chặng nhưng không chặng nào thuộc tenant.
+     * Chưa có CDR (cuộc gọi đang diễn ra, tổng đài chỉ ghi khi kết thúc) hoặc mã chưa phải mã tổng đài: không có gì để đối chiếu.
+     * Không có token (lệnh nền): không kiểm tra.
+     */
+    private function canLinkCallToTenant(string $uniqueId): bool
+    {
+        $tenantId = CurrentTenant::fromToken();
+        if ($tenantId === null || ! $this->isAsteriskCanonicalId($uniqueId)) {
+            return true;
+        }
+        $linkedByOtherTenant = DB::table('call_ticket_associations')
+            ->where('call_uniqueid', $uniqueId)
+            ->where('tenant_id', '<>', $tenantId)
+            ->exists();
+        if ($linkedByOtherTenant) {
             return false;
         }
+
+        return $this->cdrLegsMatch($uniqueId, fn (): array => $this->tenantPhoneNumbers($tenantId)) !== false;
+    }
+
+    /**
+     * Tài khoản có được gán / tạo / gỡ Ticket trên cuộc gọi này không (finding T11).
+     * Người có quyền xem Lịch sử (Admin, Supervisor) thao tác được mọi cuộc gọi của tenant; Agent chỉ trên cuộc gọi có chặng
+     * với máy nhánh của chính mình (kể cả máy được mời hội nghị / chuyển). Chưa có CDR (cuộc gọi đang diễn ra) thì không
+     * có gì để đối chiếu và cho qua, trừ khi liên kết đã ghi máy nhánh khác. Không có token (lệnh nền): không kiểm tra.
+     */
+    private function canManageCall(Request $request, string $uniqueId, ?string $recordedExtension = null): bool
+    {
+        $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        if (! isset($claims['sub']) || $this->hasPermission($claims, 'tab.history')) {
+            return true;
+        }
+
+        $ownExtension = trim((string) FreshdeskConfig::where('id', (int) $claims['sub'])
+            ->where('groupId', (int) ($claims['gid'] ?? 0))->value('extension'));
+        if ($ownExtension === '') {
+            return false;
+        }
+        $recorded = trim((string) $recordedExtension);
+        if ($recorded === $ownExtension) {
+            return true;
+        }
+
+        $match = $this->cdrLegsMatch($uniqueId, fn (): array => [$ownExtension => true]);
+
+        return $match === true || ($match === null && $recorded === '');
+    }
+
+    /**
+     * @param  array<string, mixed>  $claims
+     */
+    private function hasPermission(array $claims, string $permission): bool
+    {
+        $role = (string) ($claims['role'] ?? '');
+        $stored = CtiRole::findForTenant((int) ($claims['gid'] ?? 0), $role)?->permissions;
+        $granted = \App\Services\CtiAuth\CtiPermissions::resolve($role, $stored);
+
+        return \App\Services\CtiAuth\CtiPermissions::allows($granted, $permission);
+    }
+
+    /**
+     * Máy có được rời phiên hội nghị này không (finding B2): thành viên của phiên, hoặc tài khoản có quyền giám sát
+     * (Supervisor / Admin tham gia hội nghị không nằm trong các cột của phiên). Không có token: không kiểm tra.
+     *
+     * @param  int|string  $sessionRef
+     */
+    private function canLeaveConference(Request $request, $sessionRef, string $extension): bool
+    {
+        $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        if (! isset($claims['sub']) || $this->hasPermission($claims, 'tab.monitoring')) {
+            return true;
+        }
+
+        return CallFlowService::isConferenceParticipant($sessionRef, $extension);
+    }
+
+    /**
+     * @param  int|string  $sessionRef
+     */
+    private function conferenceNotParticipantResponse($sessionRef, string $extension)
+    {
+        \Log::warning("[conference-leave] Từ chối: máy {$extension} không thuộc phiên hội nghị {$sessionRef}");
+
+        return response()->json(['code' => 403, 'message' => self::CONFERENCE_NOT_PARTICIPANT], 403);
+    }
+
+    private function callNotFoundResponse(string $uniqueId)
+    {
+        \Log::warning("[CallTicket] Từ chối thao tác Ticket trên cuộc gọi {$uniqueId}: không thuộc tenant hoặc máy nhánh của tài khoản ".CurrentTenant::fromToken());
+
+        return response(['code' => 404, 'status' => 'call_not_found', 'message' => self::CALL_NOT_FOUND], 404);
+    }
+
+    /**
+     * Đối chiếu các chặng CDR của cuộc gọi với số của tenant (máy nhánh, hotline, số cố định, DID, hàng đợi).
+     *
+     * Chỉ lấy danh sách số cần đối chiếu khi CDR đã có chặng.
+     *
+     * @param  callable(): array<string, true>  $numbersProvider
+     * @return bool|null true: có chặng khớp; false: có chặng nhưng không chặng nào khớp; null: chưa có CDR
+     */
+    private function cdrLegsMatch(string $uniqueId, callable $numbersProvider): ?bool
+    {
         foreach (['asteriskcdrdb', 'pbx01', 'voice_server_1'] as $conn) {
             try {
                 $tableName = ($conn === 'pbx01') ? 'asteriskcdrdb.cdr' : 'cdr';
@@ -1279,20 +1409,37 @@ class CallTicketController extends Controller
             } catch (\Throwable $e) {
                 continue;
             }
+            if ($legs->isEmpty()) {
+                continue;
+            }
+            $numbers = $numbersProvider();
             foreach ($legs as $leg) {
-                foreach ([$leg->src ?? '', $leg->dst ?? '', $leg->cnum ?? ''] as $value) {
-                    if (isset($numbers[trim((string) $value)])) {
-                        return true;
-                    }
-                }
-                foreach ([$leg->channel ?? '', $leg->dstchannel ?? ''] as $channel) {
-                    if (preg_match('#/(\d{2,8})[-@]#', (string) $channel, $m) === 1 && isset($numbers[$m[1]])) {
-                        return true;
-                    }
+                if ($this->legBelongsToNumbers($leg, $numbers)) {
+                    return true;
                 }
             }
-            if ($legs->isNotEmpty()) {
-                return false;
+
+            return false;
+        }
+
+        return null;
+    }
+
+    /**
+     * Chặng CDR có số hoặc kênh thuộc danh sách số đã cho không (src, dst, cnum, hoặc máy nhánh trong tên kênh).
+     *
+     * @param  array<string, true>  $numbers
+     */
+    private function legBelongsToNumbers(object $leg, array $numbers): bool
+    {
+        foreach ([$leg->src ?? '', $leg->dst ?? '', $leg->cnum ?? ''] as $value) {
+            if (isset($numbers[trim((string) $value)])) {
+                return true;
+            }
+        }
+        foreach ([$leg->channel ?? '', $leg->dstchannel ?? ''] as $channel) {
+            if (preg_match('#/(\d{2,8})[-@]#', (string) $channel, $m) === 1 && isset($numbers[$m[1]])) {
+                return true;
             }
         }
 
@@ -1300,7 +1447,7 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Máy nhánh, hotline, số cố định, hàng đợi của tenant (khoá = số)
+     * Máy nhánh, hotline, số cố định, DID, hàng đợi của tenant (khoá = số)
      *
      * @return array<string, true>
      */
@@ -1311,8 +1458,11 @@ class CallTicketController extends Controller
             foreach (['extensions', 'queues'] as $listField) {
                 $numbers = array_merge($numbers, explode(',', (string) ($hotline->{$listField} ?? '')));
             }
-            $numbers[] = (string) ($hotline->hotline_number ?? '');
-            $numbers[] = (string) ($hotline->fixed_number ?? '');
+            // hotline_number và fixed_number lưu dạng JSON (["0281234"]), phải giải mã mới khớp src / dst của CDR
+            $numbers = array_merge($numbers, $this->numbersFromColumn($hotline->hotline_number ?? null), $this->numbersFromColumn($hotline->fixed_number ?? null));
+        }
+        if (\Illuminate\Support\Facades\Schema::connection(\App\Services\MitekNative\SharedTables::connectionName())->hasColumn('groups', 'did')) {
+            $numbers = array_merge($numbers, $this->numbersFromColumn(\App\Services\MitekNative\SharedTables::table('groups')->where('id', $tenantId)->value('did')));
         }
 
         $result = [];
@@ -1324,6 +1474,16 @@ class CallTicketController extends Controller
         }
 
         return $result;
+    }
+
+    /**
+     * Danh sách số trong một cột của tenant: JSON (["0281234"]) hoặc chuỗi cách nhau bằng dấu phẩy / khoảng trắng.
+     *
+     * @return array<int, string>
+     */
+    private function numbersFromColumn(mixed $raw): array
+    {
+        return \App\Services\MissedCallTenantResolver::numbersFromColumn($raw);
     }
 
     private function recordingDeniedForTenant(string $uniqueId): ?JsonResponse
@@ -2003,22 +2163,35 @@ class CallTicketController extends Controller
      * @param  int  $toTs
      * @return bool
      */
-    private function hasAnsweredContactBetween($phone, $fromTs, $toTs)
+    private function hasAnsweredContactBetween($phone, $fromTs, $toTs, ?int $tenantId = null)
     {
         $phoneKey = CallReportService::phoneKey($phone);
         if ($phoneKey === '' || ! $fromTs || ! $toTs || $fromTs >= $toTs) {
             return false;
         }
         try {
-            return \DB::connection('asteriskcdrdb')->table('cdr')
+            $query = \DB::connection('asteriskcdrdb')->table('cdr')
                 ->where('calldate', '>=', date('Y-m-d H:i:s', $fromTs))
                 ->where('calldate', '<', date('Y-m-d H:i:s', $toTs))
                 ->where('disposition', 'ANSWERED')
                 ->where('billsec', '>', 0)
                 ->where(function ($q) use ($phoneKey) {
                     $q->where('src', 'like', '%'.$phoneKey)->orWhere('dst', 'like', '%'.$phoneKey);
-                })
-                ->exists();
+                });
+            if ($tenantId === null) {
+                return $query->exists();
+            }
+
+            // Chỉ tính cuộc gọi có chặng thuộc tenant (máy nhánh, hàng đợi, hotline, DID): cuộc gọi của tenant khác tới cùng số
+            // không phải là đã liên hệ khách của tenant này (finding N4)
+            $numbers = $this->tenantPhoneNumbers($tenantId);
+            foreach ($query->get() as $leg) {
+                if ($this->legBelongsToNumbers($leg, $numbers)) {
+                    return true;
+                }
+            }
+
+            return false;
         } catch (\Exception $e) {
             \Log::warning("[hasAnsweredContactBetween] Lỗi đọc CDR kiểm tra liên hệ với {$phone}: ".$e->getMessage());
 
@@ -2026,7 +2199,7 @@ class CallTicketController extends Controller
         }
     }
 
-    public function processMissedCallLogic($uniqueId, $phone, $queue = 'CSKH', $reason = 'ABANDON', $callTime = null, ?Request $request = null)
+    public function processMissedCallLogic($uniqueId, $phone, $queue = 'CSKH', $reason = 'ABANDON', $callTime = null, ?Request $request = null, ?int $tenantId = null)
     {
         if (empty($uniqueId) || empty($phone)) {
             return [
@@ -2039,7 +2212,11 @@ class CallTicketController extends Controller
         $uniqueId = trim($uniqueId);
         $phone = trim($phone);
         // Gộp cuộc nhỡ theo ca trực của tenant (MissedTicketMergePolicy); tác vụ chạy nền không có request thì lấy tenant đầu tiên
-        $mergeTenantId = $request ? (int) $request->input('groupId', 1) : (int) (Group::query()->value('id') ?? 1);
+        $mergeTenantId = $tenantId ?? ($request ? (int) $request->input('groupId', 1) : (int) (Group::query()->value('id') ?? 1));
+        // Phạm vi tenant của mọi truy vấn trong hàm (finding N4): cron truyền tenant tường minh, đường API lấy theo yêu cầu;
+        // chạy nền cũ không có tenant (null) thì giữ nguyên hành vi trước đây (không lọc)
+        $scopeTenantId = $tenantId ?? ($request ? $mergeTenantId : null);
+        $tenantAttributes = $scopeTenantId !== null ? ['tenant_id' => $scopeTenantId] : [];
         $shifts = \App\Services\ReportShifts::load($mergeTenantId);
         $callTimestamp = (! empty($callTime) && strtotime($callTime)) ? strtotime($callTime) : time();
         $callTime = date('Y-m-d H:i:s', $callTimestamp);
@@ -2088,6 +2265,7 @@ class CallTicketController extends Controller
             if (! empty($existing->ticket_id)) {
                 // Kiểm tra Ticket này có bị gán nhầm cuộc nhỡ của ca trực khác không (lỗi gộp cũ)
                 $firstCall = CallTicketAssociation::where('ticket_id', $existing->ticket_id)
+                    ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
                     ->where('is_missed_call', 1)
                     ->orderBy('created_at', 'asc')
                     ->first();
@@ -2137,6 +2315,7 @@ class CallTicketController extends Controller
                 $q->where('is_blacklist', 1)
                     ->orWhereNull('is_blacklist');
             })
+                ->when($scopeTenantId !== null, fn ($q) => $q->where('groupId', $scopeTenantId))
                 ->where('phone', $phone)
                 ->exists();
         } catch (\Exception $e) {
@@ -2157,7 +2336,7 @@ class CallTicketController extends Controller
                     'missed_reason' => 'BLACKLIST_BLOCKED',
                     'status' => 'unassigned',
                     'created_at' => $callTime,
-                ]
+                ] + $tenantAttributes
             );
 
             return [
@@ -2169,7 +2348,7 @@ class CallTicketController extends Controller
             ];
         }
 
-        $creds = $this->getFreshdeskCredentials($request);
+        $creds = $this->getFreshdeskCredentials($request, $tenantId);
         $domain = $creds['domain'];
         $apiKey = $creds['api_key'];
 
@@ -2183,6 +2362,7 @@ class CallTicketController extends Controller
         $windowEnd = date('Y-m-d H:i:s', $callTimestamp);
 
         $recentMissed = CallTicketAssociation::where('customer_phone', $phone)
+            ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
             ->where('is_missed_call', 1)
             ->whereNotNull('ticket_id')
             ->where('ticket_id', '<>', '')
@@ -2196,6 +2376,7 @@ class CallTicketController extends Controller
 
             // Kiểm tra mốc thời gian của cuộc gọi đầu tiên tạo ra Ticket này
             $firstCall = CallTicketAssociation::where('ticket_id', $existingTicketId)
+                ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
                 ->where('is_missed_call', 1)
                 ->orderBy('created_at', 'asc')
                 ->first();
@@ -2218,7 +2399,7 @@ class CallTicketController extends Controller
             // Từ cuộc nhỡ đầu tiên của Ticket đã liên hệ được với khách (gọi lại khách nghe / khách gọi vào được trả lời)
             // -> Ticket cũ đã được xử lý, cuộc nhỡ này là lần liên hệ mới: tạo Ticket mới, không gộp
             $sinceTimestamp = ($firstCall && ! empty($firstTimestamp)) ? $firstTimestamp : strtotime((string) $recentMissed->created_at);
-            $wasContacted = ! $isTicketExpired && $this->hasAnsweredContactBetween($phone, $sinceTimestamp, $callTimestamp);
+            $wasContacted = ! $isTicketExpired && $this->hasAnsweredContactBetween($phone, $sinceTimestamp, $callTimestamp, $scopeTenantId);
             if ($wasContacted) {
                 \Log::info("[processMissedCallLogic] Số {$phone} đã được liên hệ sau cuộc nhỡ đầu tiên của Ticket #{$existingTicketId} -> tạo Ticket nhỡ mới cho cuộc {$uniqueId}");
             }
@@ -2233,6 +2414,7 @@ class CallTicketController extends Controller
             if ($shouldMerge) {
                 // Đếm số lần nháy máy liên tục đã ghi nhận cho Ticket này (bao gồm cuộc gọi hiện tại)
                 $missedCount = CallTicketAssociation::where('ticket_id', $existingTicketId)
+                    ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
                     ->where('is_missed_call', 1)
                     ->count() + 1;
                 $newSubject = "{$missedCount} cuộc gọi nhỡ từ {$phone}";
@@ -2276,11 +2458,12 @@ class CallTicketController extends Controller
                         'missed_reason' => $reason,
                         'status' => 'assigned',
                         'created_at' => $callTime,
-                    ]
+                    ] + $tenantAttributes
                 );
 
-                // Đồng bộ ticket_subject mới cho toàn bộ các cuộc gọi đã gán vào ticket này
+                // Đồng bộ ticket_subject mới cho toàn bộ các cuộc gọi đã gán vào ticket này (mã Ticket chỉ duy nhất trong một Freshdesk)
                 CallTicketAssociation::where('ticket_id', (string) $existingTicketId)
+                    ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
                     ->update(['ticket_subject' => $newSubject]);
 
                 return [
@@ -2296,19 +2479,7 @@ class CallTicketController extends Controller
             }
         }
 
-        // 4. R2: Tự động Tạo Ticket Cuộc gọi nhỡ Độc lập vào Nhóm L1 CSKH (DEC-08)
-        $l1Group = FreshdeskGroup::where('status', 'active')
-            ->where(function ($q) {
-                $q->where('group_name', 'LIKE', '%L1%')
-                    ->orWhere('group_name', 'LIKE', '%CSKH%')
-                    ->orWhere('group_name', 'LIKE', '%Hỗ trợ%');
-            })
-            ->first();
-        if (! $l1Group) {
-            $l1Group = FreshdeskGroup::where('status', 'active')->first();
-        }
-        $targetGroupId = $l1Group ? $l1Group->group_id : null;
-
+        // 4. R2: Tự động Tạo Ticket Cuộc gọi nhỡ Độc lập (DEC-08). Không gửi group_id: Freshdesk của tenant tự gán nhóm L1 mặc định
         $subject = "1 cuộc gọi nhỡ từ {$phone}";
         $description = "<p>Cuộc gọi nhỡ từ số <b>{$phone}</b> lúc {$callTime} (Hàng đợi: {$queue} - {$reason}).</p>";
 
@@ -2336,10 +2507,6 @@ class CallTicketController extends Controller
                 $ticketPayload['phone'] = $fdPhone;
             }
             $ticketPayload['email'] = ($cleanDigits ?: 'caller').'@guest.callcenter.vn';
-        }
-
-        if ($targetGroupId) {
-            $ticketPayload['group_id'] = (int) $targetGroupId;
         }
 
         $newTicketId = null;
@@ -2377,7 +2544,7 @@ class CallTicketController extends Controller
                 'missed_reason' => $reason,
                 'status' => $newTicketId ? 'assigned' : 'unassigned',
                 'created_at' => $callTime,
-            ]
+            ] + $tenantAttributes
         );
 
         return [
@@ -3175,6 +3342,20 @@ class CallTicketController extends Controller
             ], 400);
         }
 
+        // Quyền theo từng hành động (finding T11): monitoring.spy / monitoring.whisper / monitoring.barge, kế thừa từ tab.monitoring
+        // đúng như giao diện (can() trong app), nên Admin và Supervisor mặc định không đổi; chỉ chặn vai trò chỉ có monitoring.view
+        $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        if (isset($claims['sub']) && ! $this->hasPermission($claims, "monitoring.{$actionType}|tab.monitoring")) {
+            \Log::warning("[supervisorAction] Từ chối {$actionType}: vai trò ".($claims['role'] ?? '?').' không có quyền thao tác này');
+
+            return response()->json([
+                'code' => 403,
+                'status' => 'error',
+                'client_request_id' => $clientRequestId,
+                'message' => self::MONITORING_ACTION_DENIED,
+            ], 403);
+        }
+
         // Tổng đài đổ chuông máy supervisor_ext rồi nối vào cuộc gọi của agent_ext: máy đổ chuông phải là máy của chính người
         // đăng nhập (không làm đổ chuông / mở kênh nghe ngầm tới máy người khác), máy bị giám sát phải là Agent của tenant
         $ownershipError = $this->supervisorExtensionsError($request, $supervisorExt, $agentExt);
@@ -3643,7 +3824,7 @@ class CallTicketController extends Controller
                 'Priority' => 1,
                 'CallerID' => "Hoi nghi: {$agentExt} <{$agentExt}>",
                 'Async' => 'true',
-                'Timeout' => 30000,
+                'Timeout' => 45000,
             ]);
             fwrite($fp, $originateCmd->serialize());
             while (! feof($fp)) {
@@ -3707,6 +3888,11 @@ class CallTicketController extends Controller
                 return $denied;
             }
             $sessionRef = ! empty($sessionId) ? $sessionId : (! empty($roomId) ? $roomId : "conf_{$agentExt}");
+            if (! CallFlowService::isConferenceController($sessionRef, $agentExt)) {
+                \Log::warning("[endConferenceCall] Từ chối: máy {$agentExt} không phải chủ trì phiên hội nghị {$sessionRef}");
+
+                return response()->json(['code' => 403, 'message' => self::CONFERENCE_NOT_CONTROLLER], 403);
+            }
             $res = CallFlowService::stopConferenceKeepInitialAgent($sessionRef, $agentExt, $targetExt);
 
             return response()->json([
@@ -3734,6 +3920,9 @@ class CallTicketController extends Controller
         }
 
         $sessionRef = ! empty($sessionId) ? $sessionId : (! empty($roomId) ? $roomId : "conf_{$targetLeavingExt}");
+        if (! $this->canLeaveConference($request, $sessionRef, $targetLeavingExt)) {
+            return $this->conferenceNotParticipantResponse($sessionRef, $targetLeavingExt);
+        }
         $leaveResult = CallFlowService::handleConferenceLeave($sessionRef, $targetLeavingExt);
 
         return response()->json([
@@ -3778,6 +3967,9 @@ class CallTicketController extends Controller
         }
 
         $sessionRef = ! empty($sessionId) ? $sessionId : (! empty($roomId) ? $roomId : "conf_{$leavingExt}");
+        if (! $this->canLeaveConference($request, $sessionRef, $leavingExt)) {
+            return $this->conferenceNotParticipantResponse($sessionRef, $leavingExt);
+        }
         $leaveResult = CallFlowService::handleConferenceLeave($sessionRef, $leavingExt);
 
         return response()->json([

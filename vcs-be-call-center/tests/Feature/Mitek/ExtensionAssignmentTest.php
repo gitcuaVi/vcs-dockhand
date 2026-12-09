@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace Tests\Feature\Mitek;
 
 use App\Services\CtiAuth\CtiAuthConfig;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as ClientRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\CreatesMitekTables;
 use Tests\TestCase;
@@ -32,6 +34,13 @@ final class ExtensionAssignmentTest extends TestCase
             'fd_userId' => '9001', 'fd_email' => 'other@example.test', 'fd_name' => 'Other',
             'extension' => '3000', 'groupId' => 2, 'status' => 'active',
         ]);
+        // Máy nhánh được chọn phải nằm trong danh sách máy nhánh của tenant (finding T3)
+        Schema::create('group_hotline', function (Blueprint $t): void {
+            $t->increments('id');
+            $t->unsignedInteger('groupId');
+            $t->text('extensions')->nullable();
+        });
+        DB::table('group_hotline')->insert(['groupId' => 1, 'extensions' => '2000,2001,3000']);
         Http::fake(['http://micti:3001/*' => Http::response('ok', 200)]);
     }
 
