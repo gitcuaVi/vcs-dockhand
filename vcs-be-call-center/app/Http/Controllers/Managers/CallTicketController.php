@@ -696,10 +696,19 @@ class CallTicketController extends Controller
         }
 
         $record = CallTicketAssociation::where('call_uniqueid', $uniqueId)->first();
+        // Lịch sử hiển thị Ticket của dòng qua các chặng cùng phiên gọi (getTicketMap), nên gỡ cũng tìm như vậy khi không có liên kết
+        // đúng mã dòng: mã trên dòng (chặng đã nghe) có thể khác mã đã lưu lúc gán ở Wrap-up (chặng đầu của phiên)
+        if (! $record) {
+            $record = $this->findTicketAssociationInSession((string) $uniqueId);
+            if ($record) {
+                \Log::info("[unlinkTicket] Gỡ qua chặng cùng phiên: dòng {$uniqueId} -> liên kết {$record->call_uniqueid}");
+            }
+        }
         if (! $record || empty($record->ticket_id)) {
             return response(['code' => 406, 'message' => 'Cuộc gọi này chưa có Ticket liên kết để gỡ.'], 406);
         }
-        if (! $this->canManageCall($request, (string) $uniqueId, (string) $record->agent_extension)) {
+        if (! $this->canManageCall($request, (string) $uniqueId, (string) $record->agent_extension)
+            && ! $this->canManageCall($request, (string) $record->call_uniqueid, (string) $record->agent_extension)) {
             return $this->callNotFoundResponse((string) $uniqueId);
         }
 
@@ -716,6 +725,59 @@ class CallTicketController extends Controller
             'message' => 'Đã gỡ liên kết Ticket thành công. Cuộc gọi đã chuyển về trạng thái Chưa gán.',
             'data' => $record,
         ], 200);
+    }
+
+    /**
+     * Liên kết có Ticket của phiên gọi (cùng linkedid trong CDR) chứa mã cuộc gọi này, theo cách getTicketMap ghép khi hiển thị.
+     * Chỉ trả về khi có đúng MỘT ứng viên (không đoán). Với dòng cuộc đã nghe thì bỏ qua Ticket tự tạo của cuộc nhỡ
+     * (chưa từng được Agent gán), giống phần hiển thị.
+     */
+    private function findTicketAssociationInSession(string $uniqueId): ?CallTicketAssociation
+    {
+        try {
+            $linkedIds = \DB::connection('asteriskcdrdb')->table('cdr')
+                ->where(fn ($q) => $q->where('uniqueid', $uniqueId)->orWhere('linkedid', $uniqueId))
+                ->pluck('linkedid')
+                ->map(static fn ($id): string => (string) $id)
+                ->filter()
+                ->unique()
+                ->values()
+                ->all();
+            if ($linkedIds === []) {
+                return null;
+            }
+            $peers = \DB::connection('asteriskcdrdb')->table('cdr')
+                ->whereIn('linkedid', $linkedIds)
+                ->get(['uniqueid', 'linkedid', 'billsec', 'disposition']);
+        } catch (\Throwable $e) {
+            \Log::warning("[unlinkTicket] Không tra được phiên gọi của {$uniqueId} trong CDR: ".$e->getMessage());
+
+            return null;
+        }
+
+        $sessionIds = [];
+        $isAnswered = false;
+        foreach ($peers as $peer) {
+            $sessionIds[(string) $peer->uniqueid] = true;
+            $sessionIds[(string) $peer->linkedid] = true;
+            if ($peer->disposition === 'ANSWERED' && (int) $peer->billsec > 0
+                && ((string) $peer->uniqueid === $uniqueId || (string) $peer->linkedid === $uniqueId)) {
+                $isAnswered = true;
+            }
+        }
+        unset($sessionIds[$uniqueId], $sessionIds['']);
+        if ($sessionIds === []) {
+            return null;
+        }
+
+        $candidates = CallTicketAssociation::whereIn('call_uniqueid', array_keys($sessionIds))
+            ->whereNotNull('ticket_id')
+            ->where('ticket_id', '<>', '')
+            ->get()
+            ->reject(static fn (CallTicketAssociation $c): bool => $isAnswered && ! empty($c->is_missed_call)
+                && ! in_array($c->status, ['assigned', 'reassigned'], true));
+
+        return $candidates->count() === 1 ? $candidates->first() : null;
     }
 
     /**
