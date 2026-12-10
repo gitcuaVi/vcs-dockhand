@@ -15,7 +15,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * Admin mặc định theo cấu hình (CTI_BOOTSTRAP_ADMIN_EMAILS).
  * Môi trường mới chưa có ai là Admin (Agent đồng bộ từ Freshdesk mặc định là cti_agent) nên không vào được
- * màn quản trị: email trong danh sách được bảo đảm là cti_admin mỗi lần đăng nhập. Dùng cả khi mất hết Admin.
+ * màn quản trị: email trong danh sách được gán cti_admin khi đăng nhập. Dùng cả khi mất hết Admin.
+ * Tự tắt (finding A1/N3): tenant đã có Admin thì không gán lại và không tạo Agent (CTI_BOOTSTRAP_ALWAYS=true để quay về cũ).
  */
 final class BootstrapAdmin
 {
@@ -37,6 +38,11 @@ final class BootstrapAdmin
         if (! self::isBootstrapEmail($email) || $userId === '') {
             return;
         }
+        // Finding A1/N3: chỉ dùng cho môi trường chưa có Admin. Tenant đã có Admin thì không gán lại quyền, không tạo Agent
+        // theo thông tin client khai (CTI_BOOTSTRAP_ALWAYS=true quay về hành vi cũ).
+        if (! config('cti_auth.bootstrap_always') && self::tenantHasAdmin($tenantId ?? TenantAppKeys::tenantOf(TenantAppKeys::ENV_KEY))) {
+            return;
+        }
 
         $config = DB::table('freshdesk_config')->where('fd_email', $email)->where('fd_userId', $userId)
             ->when($tenantId !== null, fn ($q) => $q->where('groupId', $tenantId))
@@ -54,6 +60,11 @@ final class BootstrapAdmin
         }
         CtiUserRole::query()->updateOrCreate(['tenant_id' => $tenantId, 'fd_user_id' => $userId], ['role_code' => 'cti_admin']);
         Log::info('[CtiAuth] Gán cti_admin cho Admin mặc định', ['fd_email' => $email, 'tenant_id' => $tenantId]);
+    }
+
+    private static function tenantHasAdmin(int $tenantId): bool
+    {
+        return CtiUserRole::query()->where('tenant_id', $tenantId)->where('role_code', 'cti_admin')->exists();
     }
 
     /**

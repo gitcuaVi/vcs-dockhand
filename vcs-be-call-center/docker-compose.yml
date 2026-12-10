@@ -102,6 +102,8 @@ services:
       # Finding N2: URL webhook micti phải là https và không trỏ vào địa chỉ nội bộ; CTI_WEBHOOK_HOSTS = host tin cậy được miễn; STRICT=false = rào chặn khẩn
       CTI_WEBHOOK_HOSTS: ${CTI_WEBHOOK_HOSTS:-}
       CTI_WEBHOOK_STRICT: ${CTI_WEBHOOK_STRICT:-true}
+      # Finding A1/N3: BOOTSTRAP_ALWAYS=true (rào chặn khẩn) = Admin mặc định được gán lại mỗi lần đăng nhập như trước (mặc định: chỉ khi tenant chưa có Admin)
+      CTI_BOOTSTRAP_ALWAYS: ${CTI_BOOTSTRAP_ALWAYS:-false}
       # Máy chủ file ghi âm của tổng đài (cổng RECORDING_PORT), nơi cti-backend tải WAV về để chuyển sang OGG
       RECORDING_URL: ${RECORDING_URL:-}
       # Khoá tạo mã kiểm tra trong link ghi âm (bắt buộc, tối thiểu 16 ký tự; đổi khoá: xem RECORDING_LINK_SECRET_PREVIOUS)

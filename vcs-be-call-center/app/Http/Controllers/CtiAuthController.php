@@ -34,6 +34,8 @@ final class CtiAuthController extends Controller
 
     private const RATE_WINDOW_SECONDS = 60;
 
+    private const ADMIN_SEEN_DAYS = 365;
+
     public function __construct(
         private readonly LoginConfigService $loginConfig,
     ) {}
@@ -46,6 +48,8 @@ final class CtiAuthController extends Controller
             return $this->ctiError(400, 'Thiếu fd_email hoặc fd_userId.');
         }
         if ($this->tooManyLoginAttempts($email)) {
+            Log::warning('[CtiAuth] ĐĂNG NHẬP BỊ GIỚI HẠN: quá nhiều lần trong 1 phút', ['fd_email' => $email, 'fd_userId' => $userId]);
+
             return $this->ctiError(429, 'Đăng nhập quá nhiều lần, vui lòng thử lại sau ít phút.');
         }
 
@@ -68,13 +72,40 @@ final class CtiAuthController extends Controller
 
         $config = $this->findConfig($email, $userId, $tenantId);
         if ($config === null) {
+            Log::warning('[CtiAuth] ĐĂNG NHẬP BỊ TỪ CHỐI: tài khoản chưa được cấu hình', ['fd_email' => $email, 'fd_userId' => $userId, 'groupId' => $tenantId]);
+
             return $this->ctiError(401, 'Tài khoản chưa được cấu hình.');
         }
 
-        $result['success']['cti_auth'] = $tokens->issuePair($this->identity($config));
-        Log::info('[CtiAuth] login', ['fd_email' => $email, 'groupId' => $config->groupId]);
+        $identity = $this->identity($config);
+        $result['success']['cti_auth'] = $tokens->issuePair($identity);
+        Log::info('[CtiAuth] login', [
+            'fd_email' => $email, 'fd_userId' => $userId, 'groupId' => $config->groupId, 'role' => $identity['role'],
+            'app_key' => $resolved === TenantAppKeys::ENV_KEY ? 'env' : 'tenant',
+        ]);
+        $this->noteFirstAdminLogin($identity);
 
         return response()->json($result, 200);
+    }
+
+    /**
+     * Phát hiện: tài khoản Admin đăng nhập lần đầu (hoặc lần đầu sau khi bộ nhớ đệm bị xoá) ghi cảnh báo một lần,
+     * để người vận hành thấy ngay khi có Admin mới xuất hiện. Không ghi IP / trình duyệt vì mọi yêu cầu đăng nhập đi qua máy chủ
+     * Freshdesk (invokeTemplate), nên các giá trị đó không phải của người dùng.
+     *
+     * @param  array{sub: int, gid: int, em: string, uid: string, role: string}  $identity
+     */
+    private function noteFirstAdminLogin(array $identity): void
+    {
+        if ($identity['role'] !== 'cti_admin') {
+            return;
+        }
+        $key = 'cti_auth:admin_seen:'.$identity['gid'].':'.$identity['uid'];
+        if (Cache::add($key, 1, now()->addDays(self::ADMIN_SEEN_DAYS))) {
+            Log::warning('[CtiAuth] ADMIN ĐĂNG NHẬP LẦN ĐẦU (hoặc lần đầu từ khi xoá bộ nhớ đệm)', [
+                'fd_email' => $identity['em'], 'fd_userId' => $identity['uid'], 'groupId' => $identity['gid'],
+            ]);
+        }
     }
 
     public function refresh(Request $request): JsonResponse

@@ -81,9 +81,10 @@ final class BootstrapTenantTest extends TestCase
     }
 
     #[Test]
-    public function second_bootstrap_admin_joins_existing_tenant(): void
+    public function second_bootstrap_admin_joins_existing_tenant_only_with_the_emergency_switch(): void
     {
-        config(['cti_auth.bootstrap_admin_emails' => [self::ADMIN_EMAIL, 'quan.le@example.test']]);
+        // Mặc định (finding A1/N3) Admin mặc định thứ hai KHÔNG được tự tạo khi tenant đã có Admin; công tắc khẩn quay về hành vi cũ
+        config(['cti_auth.bootstrap_admin_emails' => [self::ADMIN_EMAIL, 'quan.le@example.test'], 'cti_auth.bootstrap_always' => true]);
         $this->login('5555')->assertOk();
         $this->postJson('/api/v1/cti-auth/login', ['fd_email' => 'quan.le@example.test', 'fd_userId' => '6666'], [
             CtiAppKey::HEADER => (string) config('cti_auth.app_key'),
@@ -91,6 +92,20 @@ final class BootstrapTenantTest extends TestCase
 
         $this->assertSame(1, DB::table('groups')->count());
         $this->assertSame(2, DB::table('cti_user_roles')->where('role_code', 'cti_admin')->count());
+    }
+
+    #[Test]
+    public function second_bootstrap_email_is_not_created_once_the_tenant_has_an_admin(): void
+    {
+        config(['cti_auth.bootstrap_admin_emails' => [self::ADMIN_EMAIL, 'quan.le@example.test']]);
+        $this->login('5555')->assertOk();
+
+        $this->postJson('/api/v1/cti-auth/login', ['fd_email' => 'quan.le@example.test', 'fd_userId' => '6666'], [
+            CtiAppKey::HEADER => (string) config('cti_auth.app_key'),
+        ])->assertStatus(406);
+
+        $this->assertDatabaseMissing('freshdesk_config', ['fd_userId' => '6666']);
+        $this->assertSame(1, DB::table('cti_user_roles')->where('role_code', 'cti_admin')->count());
     }
 
     #[Test]

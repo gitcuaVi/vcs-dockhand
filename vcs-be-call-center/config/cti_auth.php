@@ -55,6 +55,10 @@ return [
     // true (rào chặn khẩn) = trả toàn bộ danh mục tổng đài như trước.
     'pbx_catalog_all' => filter_var(env('CTI_PBX_CATALOG_ALL', false), FILTER_VALIDATE_BOOLEAN),
 
+    // Finding A1/N3 (review DH01 vòng 2): bootstrap_always = false (mặc định) -> Admin mặc định chỉ được gán / tạo Agent khi tenant CHƯA có
+    // Admin nào (tự tắt khi đã có); true (rào chặn khẩn, CTI_BOOTSTRAP_ALWAYS) = gán lại mỗi lần đăng nhập như trước.
+    'bootstrap_always' => filter_var(env('CTI_BOOTSTRAP_ALWAYS', false), FILTER_VALIDATE_BOOLEAN),
+
     // Email Freshdesk luôn là Admin CTI (khởi tạo môi trường mới, cứu khi mất hết Admin), phân tách bằng dấu phẩy
     'bootstrap_admin_emails' => array_values(array_filter(array_map(
         static fn (string $email): string => mb_strtolower(trim($email)),

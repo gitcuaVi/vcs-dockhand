@@ -51,6 +51,26 @@ final class BootstrapAdminTest extends TestCase
     }
 
     #[Test]
+    public function bootstrap_email_is_not_promoted_when_the_tenant_already_has_an_admin(): void
+    {
+        DB::table('cti_user_roles')->insert(['tenant_id' => 1, 'fd_user_id' => '9001', 'role_code' => 'cti_admin']);
+        config(['cti_auth.bootstrap_admin_emails' => ['agent@example.test']]);
+
+        $response = $this->login('agent@example.test', '1001')->assertOk();
+
+        $this->assertSame('cti_supervisor', $this->roleInToken($response), 'Tenant đã có Admin: không tự gán lại quyền Admin khi đăng nhập');
+    }
+
+    #[Test]
+    public function bootstrap_always_switch_promotes_on_every_login_like_before(): void
+    {
+        DB::table('cti_user_roles')->insert(['tenant_id' => 1, 'fd_user_id' => '9001', 'role_code' => 'cti_admin']);
+        config(['cti_auth.bootstrap_admin_emails' => ['agent@example.test'], 'cti_auth.bootstrap_always' => true]);
+
+        $this->assertSame('cti_admin', $this->roleInToken($this->login('agent@example.test', '1001')->assertOk()));
+    }
+
+    #[Test]
     public function new_environment_creates_hotdesk_agent_for_bootstrap_email_when_single_tenant(): void
     {
         DB::table('groups')->where('id', 2)->delete();

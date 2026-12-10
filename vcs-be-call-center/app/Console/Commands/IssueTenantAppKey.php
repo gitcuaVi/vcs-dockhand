@@ -31,7 +31,6 @@ final class IssueTenantAppKey extends Command
         $this->info("App key mới của tenant {$tenantId} (chỉ hiện lần này, dán vào iparam \"CTI App Key\" của app Freshdesk tenant đó):");
         $this->line($key);
         $this->warn('Key cũ của tenant này (nếu có) đã hết hiệu lực.');
-
         return self::SUCCESS;
     }
 }
