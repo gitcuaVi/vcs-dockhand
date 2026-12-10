@@ -2748,8 +2748,8 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Chống SSRF: chỉ tải file ghi âm từ host của chính hệ thống (APP_URL),
-     * host recording_url của tenant hiện tại, hoặc danh sách CTI_RECORDING_HOSTS.
+     * Chống SSRF (finding N1): chỉ tải file ghi âm từ host do người vận hành đặt: APP_URL, RECORDING_URL, CTI_RECORDING_HOSTS.
+     * Ô "Máy chủ ghi âm" Admin tenant nhập không còn mở thêm host (bật CTI_RECORDING_TENANT_HOST=true để quay về hành vi cũ).
      */
     private function isAllowedRecordingSource(Request $request, $url)
     {
@@ -2766,9 +2766,12 @@ class CallTicketController extends Controller
     {
         $hosts = (array) config('cti_auth.recording_hosts', []);
         $hosts[] = parse_url((string) config('app.url'), PHP_URL_HOST);
-        $tenant = $this->authenticateTenant($request);
-        if ($tenant && ! empty($tenant->recording_url)) {
-            $hosts[] = parse_url((string) $tenant->recording_url, PHP_URL_HOST);
+        $hosts[] = parse_url((string) config('app.recording_url'), PHP_URL_HOST);
+        if (config('cti_auth.recording_tenant_host')) {
+            $tenant = $this->authenticateTenant($request);
+            if ($tenant && ! empty($tenant->recording_url)) {
+                $hosts[] = parse_url((string) $tenant->recording_url, PHP_URL_HOST);
+            }
         }
 
         return array_values(array_filter(array_map(function ($host) {

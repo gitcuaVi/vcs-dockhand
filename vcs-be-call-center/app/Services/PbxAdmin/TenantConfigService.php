@@ -32,6 +32,19 @@ final class TenantConfigService
 
     private const MASK = '***';
 
+    /** Finding N1: máy chủ ghi âm do người vận hành đặt (RECORDING_URL); false (CTI_RECORDING_TENANT_HOST=true) = Admin tenant tự nhập */
+    private function recordingUrlLocked(): bool
+    {
+        return ! config('cti_auth.recording_tenant_host');
+    }
+
+    private function envRecordingUrl(): string
+    {
+        $url = trim((string) config('app.recording_url'));
+
+        return $url === '' ? '' : rtrim($url, '/').'/';
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -51,7 +64,8 @@ final class TenantConfigService
                 'fixed_number' => array_values(array_map('strval', self::jsonArray($hotline->fixed_number ?? null))),
                 'voice_mail_context' => (string) ($group->voice_mail_context ?? ''),
                 'connector_server' => (string) ($group->connector_server ?? ''),
-                'recording_url' => (string) ($group->recording_url ?? ''),
+                'recording_url' => $this->recordingUrlLocked() ? $this->envRecordingUrl() : (string) ($group->recording_url ?? ''),
+                'recording_url_locked' => $this->recordingUrlLocked(),
             ],
             'sip' => [
                 'sip_domain' => (string) ($sip['domain'] ?? ''),
@@ -84,6 +98,10 @@ final class TenantConfigService
      */
     public function saveGeneral(int $tenantId, array $input, string $actor): array
     {
+        $locked = $this->recordingUrlLocked();
+        if ($locked) {
+            $input['recording_url'] = ''; // finding N1: máy chủ ghi âm do người vận hành đặt (RECORDING_URL), bỏ giá trị client gửi
+        }
         [$v, $errors] = TenantInputRules::general($input, $this->connectors(''));
         if ($v['groupName'] !== '' && SharedTables::table('groups')->where('groupName', $v['groupName'])->where('id', '<>', $tenantId)->exists()) {
             $errors[] = 'Tên tenant đã tồn tại.';
@@ -99,8 +117,12 @@ final class TenantConfigService
             'groupName' => $v['groupName'],
             'voice_mail_context' => $v['voice_mail_context'] ?: null,
             'connector_server' => $v['connector_server'],
-            'recording_url' => $v['recording_url'],
         ];
+        // Khoá theo env: giữ cột đồng bộ với RECORDING_URL cho thành phần Mitek còn đọc; env trống thì không đụng giá trị đang lưu
+        $recording = $locked ? $this->envRecordingUrl() : $v['recording_url'];
+        if (! $locked || $recording !== '') {
+            $groupValues['recording_url'] = $recording;
+        }
         $hotlineValues = ['fixed_number' => json_encode($v['fixed_number'])];
         $this->update($tenantId, $groupValues, $actor, $hotlineValues);
 

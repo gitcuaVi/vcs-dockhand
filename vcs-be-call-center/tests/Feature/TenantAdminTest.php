@@ -79,6 +79,7 @@ final class TenantAdminTest extends TestCase
     #[Test]
     public function saves_general_info_and_logs_history(): void
     {
+        config(['cti_auth.recording_tenant_host' => true]); // chế độ Admin tự nhập máy chủ ghi âm (mặc định đã khoá theo RECORDING_URL, xem RecordingHostAllowListTest)
         $this->putJson('/api/v1/cti-admin/tenant/general', [
             'group_name' => 'POC TPLUS', 'fixed_number' => ['02873000593', '19006720'],
             'voice_mail_context' => 'voicebox-tplus', 'connector_server' => 'voice_server_1',
@@ -96,6 +97,7 @@ final class TenantAdminTest extends TestCase
     #[Test]
     public function rejects_invalid_general_info(): void
     {
+        config(['cti_auth.recording_tenant_host' => true]); // kiểm tra URL chỉ áp dụng khi Admin tự nhập máy chủ ghi âm
         DB::table('group_hotline')->insert(['groupId' => 2, 'extensions' => '9000', 'fixed_number' => '["19003017"]', 'status' => 'publish']);
 
         $this->putJson('/api/v1/cti-admin/tenant/general', [

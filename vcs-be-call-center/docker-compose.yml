@@ -92,6 +92,8 @@ services:
       CTI_TENANT_NAME: ${CTI_TENANT_NAME:-}
       CTI_FRESHDESK_CUSTOM_DOMAINS: ${CTI_FRESHDESK_CUSTOM_DOMAINS:-}
       CTI_RECORDING_HOSTS: ${CTI_RECORDING_HOSTS:-}
+      # Rào chặn khẩn (finding N1): true = host recording_url do Admin tenant nhập cũng được phép tải ghi âm (hành vi cũ)
+      CTI_RECORDING_TENANT_HOST: ${CTI_RECORDING_TENANT_HOST:-false}
       # Máy chủ file ghi âm của tổng đài (cổng RECORDING_PORT), nơi cti-backend tải WAV về để chuyển sang OGG
       RECORDING_URL: ${RECORDING_URL:-}
       # Khoá tạo mã kiểm tra trong link ghi âm (bắt buộc, tối thiểu 16 ký tự; đổi khoá: xem RECORDING_LINK_SECRET_PREVIOUS)

@@ -32,8 +32,13 @@ return [
     // Tên miền riêng (CNAME) của Freshdesk nếu không dùng *.freshdesk.com, phân tách bằng dấu phẩy
     'allowed_custom_domains' => array_values(array_filter(array_map('trim', explode(',', (string) env('CTI_FRESHDESK_CUSTOM_DOMAINS', ''))))),
 
-    // Host máy chủ ghi âm được phép tải qua /calls/download-recording (ngoài APP_URL và recording_url của tenant)
+    // Host máy chủ ghi âm được phép tải qua /calls/download-recording (ngoài APP_URL và RECORDING_URL)
     'recording_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('CTI_RECORDING_HOSTS', ''))))),
+
+    // Finding N1: host được phép tải ghi âm chỉ do người vận hành đặt (APP_URL, RECORDING_URL, CTI_RECORDING_HOSTS); ô "Máy chủ ghi âm"
+    // trên màn Tenant chỉ hiển thị RECORDING_URL, không mở thêm host. true (rào chặn khẩn) = quay về hành vi cũ: host của
+    // recording_url do Admin tenant nhập cũng được phép tải.
+    'recording_tenant_host' => filter_var(env('CTI_RECORDING_TENANT_HOST', false), FILTER_VALIDATE_BOOLEAN),
 
     // Email Freshdesk luôn là Admin CTI (khởi tạo môi trường mới, cứu khi mất hết Admin), phân tách bằng dấu phẩy
     'bootstrap_admin_emails' => array_values(array_filter(array_map(
