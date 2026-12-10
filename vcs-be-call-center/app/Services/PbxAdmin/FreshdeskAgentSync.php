@@ -96,7 +96,7 @@ final class FreshdeskAgentSync
         $config = json_decode((string) \App\Services\MitekNative\SharedTables::table('groups')->where('id', $tenantId)->value('config'), true);
         $config = is_array($config) ? $config : [];
         $domain = $config['domain'] ?? ($config['freshdesk']['domain'] ?? '');
-        $apiKey = $config['api_key'] ?? ($config['freshdesk']['api_key'] ?? '');
+        $apiKey = \App\Services\Freshdesk\FreshdeskKey::fromConfig($config);
         if ($domain === '' || $apiKey === '') {
             throw new RuntimeException(TenantConfigService::FRESHDESK_MISSING);
         }

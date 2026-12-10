@@ -23,6 +23,7 @@ use App\Services\CallFlowService;
 use App\Services\CallReportService;
 use App\Services\ConferenceMergePlan;
 use App\Services\Freshdesk\FreshdeskApi;
+use App\Services\Freshdesk\FreshdeskKey;
 use App\Services\HotdeskAgentResolver;
 use App\Services\PhoneMask;
 use App\Services\RecordingConverter;
@@ -137,7 +138,7 @@ class CallTicketController extends Controller
                 $cfg = json_decode($tenant->config, true);
                 if (is_array($cfg)) {
                     $dbDomain = ! empty($cfg['domain']) ? $cfg['domain'] : ($cfg['freshdesk']['domain'] ?? ($cfg['freshdesk']['freshdesk_domain'] ?? null));
-                    $dbKey = ! empty($cfg['api_key']) ? $cfg['api_key'] : ($cfg['freshdesk']['api_key'] ?? ($cfg['freshdesk']['apiKey'] ?? null));
+                    $dbKey = FreshdeskKey::fromConfig($cfg) ?: null;
                 }
             }
         } catch (\Exception $e) {

@@ -40,7 +40,7 @@ final class FreshdeskApi
         $config = json_decode((string) \App\Services\MitekNative\SharedTables::table('groups')->where('id', $tenantId)->value('config'), true);
         $config = is_array($config) ? $config : [];
         $domain = (string) ($config['domain'] ?? ($config['freshdesk']['domain'] ?? ''));
-        $apiKey = (string) ($config['api_key'] ?? ($config['freshdesk']['api_key'] ?? ''));
+        $apiKey = FreshdeskKey::fromConfig($config);
         if ($domain === '' || $apiKey === '') {
             return null;
         }

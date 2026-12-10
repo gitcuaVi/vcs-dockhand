@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\CtiAuth\CtiAuthConfig;
+use App\Services\Freshdesk\FreshdeskKey;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as ClientRequest;
@@ -160,11 +161,102 @@ final class TenantAdminTest extends TestCase
             ->assertOk()->assertJsonPath('data.freshdesk.token_hint', '…WXYZ');
 
         $config = json_decode(DB::table('groups')->where('id', 1)->value('config'), true);
-        $this->assertSame(['type' => 'freshdesk', 'domain' => 'acme.freshdesk.com', 'api_key' => self::NEW_KEY], array_intersect_key($config, array_flip(['type', 'domain', 'api_key'])));
+        // Finding N12: key lưu mã hóa; giải mã ra đúng key vừa nhập
+        $this->assertTrue(FreshdeskKey::isEncrypted($config['api_key']));
+        $this->assertSame(['freshdesk', 'acme.freshdesk.com', self::NEW_KEY], [$config['type'], $config['domain'], FreshdeskKey::decrypt($config['api_key'])]);
         $history = DB::table('data_history')->pluck('data_change')->implode(' ');
         $this->assertStringNotContainsString(self::NEW_KEY, $history);
         $this->assertStringNotContainsString(self::OLD_KEY, $history);
         Http::assertSent(fn (ClientRequest $r): bool => $r->url() === 'https://acme.freshdesk.com/api/v2/agents/me');
+    }
+
+    // ---------- Finding N12: API key Freshdesk lưu mã hóa ----------
+
+    private function storedConfig(): string
+    {
+        return (string) DB::table('groups')->where('id', 1)->value('config');
+    }
+
+    #[Test]
+    public function saved_key_is_encrypted_and_the_config_stays_valid_json_for_micti(): void
+    {
+        $this->putJson('/api/v1/cti-admin/tenant/freshdesk', ['freshdesk_domain' => 'acme.freshdesk.com', 'freshdesk_token' => self::NEW_KEY], $this->headers())->assertOk();
+
+        $raw = $this->storedConfig();
+        $this->assertStringNotContainsString(self::NEW_KEY, $raw);
+        $this->assertStringNotContainsString(self::OLD_KEY, $raw);
+        $config = json_decode($raw, true);
+        $this->assertIsArray($config, 'micti chạy JSON.parse trên cột này');
+        $this->assertStringStartsWith(FreshdeskKey::PREFIX, $config['api_key']);
+        $this->assertSame('acme.freshdesk.com', $config['domain']);
+    }
+
+    #[Test]
+    public function blank_token_keeps_the_encrypted_key_and_verifies_with_the_decrypted_one(): void
+    {
+        DB::table('groups')->where('id', 1)->update(['config' => json_encode([
+            'type' => 'freshdesk', 'domain' => 'acme.freshdesk.com', 'api_key' => FreshdeskKey::encrypt(self::OLD_KEY),
+        ])]);
+
+        $this->putJson('/api/v1/cti-admin/tenant/freshdesk', ['freshdesk_domain' => 'acme.freshdesk.com', 'freshdesk_token' => ''], $this->headers())
+            ->assertOk()->assertJsonPath('data.freshdesk.token_hint', '…ABCD');
+
+        Http::assertSent(fn (ClientRequest $r): bool => $r->url() === 'https://acme.freshdesk.com/api/v2/agents/me'
+            && $r->header('Authorization')[0] === 'Basic '.base64_encode(self::OLD_KEY.':X'));
+        $config = json_decode($this->storedConfig(), true);
+        $this->assertSame(self::OLD_KEY, FreshdeskKey::decrypt($config['api_key']));
+        $this->assertStringNotContainsString('enc:v1:enc:v1:', $this->storedConfig(), 'Không mã hóa hai lần');
+    }
+
+    #[Test]
+    public function the_screen_hint_works_for_an_encrypted_key_and_never_returns_the_key(): void
+    {
+        DB::table('groups')->where('id', 1)->update(['config' => json_encode([
+            'type' => 'freshdesk', 'domain' => 'acme.freshdesk.com', 'api_key' => FreshdeskKey::encrypt(self::OLD_KEY),
+        ])]);
+
+        $response = $this->getJson('/api/v1/cti-admin/tenant', $this->headers())->assertOk()->assertJsonPath('data.freshdesk.token_hint', '…ABCD');
+
+        $this->assertStringNotContainsString(self::OLD_KEY, $response->getContent());
+        $this->assertStringNotContainsString('enc:v1:', $response->getContent());
+    }
+
+    #[Test]
+    public function with_the_switch_off_the_key_is_saved_in_plain_text_like_before(): void
+    {
+        config(['app.encrypt_freshdesk_key' => false]);
+
+        $this->putJson('/api/v1/cti-admin/tenant/freshdesk', ['freshdesk_domain' => 'acme.freshdesk.com', 'freshdesk_token' => self::NEW_KEY], $this->headers())->assertOk();
+
+        $this->assertSame(self::NEW_KEY, json_decode($this->storedConfig(), true)['api_key']);
+    }
+
+    #[Test]
+    public function an_undecryptable_stored_key_counts_as_missing_instead_of_being_verified(): void
+    {
+        DB::table('groups')->where('id', 1)->update(['config' => json_encode([
+            'type' => 'freshdesk', 'domain' => 'acme.freshdesk.com', 'api_key' => FreshdeskKey::PREFIX.'khong-giai-ma-duoc',
+        ])]);
+
+        $this->putJson('/api/v1/cti-admin/tenant/freshdesk', ['freshdesk_domain' => 'acme.freshdesk.com', 'freshdesk_token' => ''], $this->headers())
+            ->assertStatus(422)->assertJsonFragment(['Chưa có API key Freshdesk: nhập API key.']);
+    }
+
+    #[Test]
+    public function the_history_masks_a_key_in_every_position_of_the_config(): void
+    {
+        DB::table('groups')->where('id', 1)->update(['config' => json_encode([
+            'domain' => 'acme.freshdesk.com', 'freshdesk' => ['domain' => 'acme.freshdesk.com', 'api_key' => 'khoa-long-nhau-rat-bi-mat'],
+        ])]);
+
+        $this->putJson('/api/v1/cti-admin/tenant/freshdesk', ['freshdesk_domain' => 'acme.freshdesk.com', 'freshdesk_token' => self::NEW_KEY], $this->headers())->assertOk();
+
+        $history = DB::table('data_history')->pluck('data_change')->implode(' ');
+        $this->assertStringNotContainsString('khoa-long-nhau-rat-bi-mat', $history);
+        $this->assertStringNotContainsString(self::NEW_KEY, $history);
+        $this->assertStringNotContainsString('enc:v1:', $history);
+        // Key lồng cũ của Mitek cũng được mã hóa trong cột config
+        $this->assertStringNotContainsString('khoa-long-nhau-rat-bi-mat', $this->storedConfig());
     }
 
     #[Test]

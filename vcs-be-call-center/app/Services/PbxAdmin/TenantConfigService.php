@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\PbxAdmin;
 
 use App\Models\ServerConfig;
+use App\Services\Freshdesk\FreshdeskKey;
 use App\Services\MissedCallTenantResolver;
 use App\Services\MitekNative\SharedTables;
 use Illuminate\Support\Facades\DB;
@@ -55,7 +56,7 @@ final class TenantConfigService
         $hotline = SharedTables::table('group_hotline')->where('groupId', $tenantId)->orderByRaw("status = 'publish' DESC")->orderBy('id')->first();
         $sip = self::jsonArray($group->mifone_config ?? null);
         $freshdesk = self::jsonArray($group->config ?? null);
-        $apiKey = (string) ($freshdesk['api_key'] ?? '');
+        $apiKey = FreshdeskKey::fromConfig($freshdesk);
         $webhookUrl = self::jsonArray($group->webhook_url ?? null);
         $webhookInfo = self::jsonArray($group->webhook_info ?? null);
 
@@ -160,7 +161,8 @@ final class TenantConfigService
             return $errors;
         }
         $config = self::jsonArray(SharedTables::table('groups')->where('id', $tenantId)->value('config'));
-        $token = $fd['token'] !== '' ? $fd['token'] : (string) ($config['api_key'] ?? '');
+        // Key đang lưu có thể ở dạng mã hóa: giải mã để kiểm tra với Freshdesk; không giải mã được thì coi như chưa có key
+        $token = $fd['token'] !== '' ? $fd['token'] : FreshdeskKey::fromConfig($config);
         if ($token === '') {
             return ['Chưa có API key Freshdesk: nhập API key.'];
         }
@@ -169,6 +171,10 @@ final class TenantConfigService
         }
 
         $config = ['type' => 'freshdesk', 'domain' => $fd['domain'], 'api_key' => $token] + $config;
+        if (FreshdeskKey::encryptionEnabled()) {
+            // Mọi vị trí có key (kể cả dạng lồng cũ của Mitek) đều ở dạng mã hóa; JSON vẫn hợp lệ cho micti
+            $config = FreshdeskKey::convert($config, true)['config'];
+        }
         $this->update($tenantId, ['config' => json_encode($config, JSON_UNESCAPED_SLASHES)], $actor);
 
         return [];
@@ -265,10 +271,8 @@ final class TenantConfigService
         if ($key !== 'config' || ! is_string($value)) {
             return $value;
         }
-        $config = self::jsonArray($value);
-        if (isset($config['api_key'])) {
-            $config['api_key'] = self::MASK;
-        }
+        // Che key ở mọi vị trí (api_key, freshdesk.api_key, freshdesk.apiKey), dù đang ở dạng rõ hay mã hóa
+        $config = FreshdeskKey::mask(self::jsonArray($value), self::MASK);
 
         return json_encode($config, JSON_UNESCAPED_SLASHES);
     }

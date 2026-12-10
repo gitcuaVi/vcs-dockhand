@@ -87,6 +87,11 @@ return [
     // tìm Ticket đã tạo ở lần trước trước khi tạo mới; false = quay về cách chạy cũ (không khóa, không tìm lại).
     'missed_call_guard' => filter_var(env('CTI_MISSED_CALL_GUARD', true), FILTER_VALIDATE_BOOLEAN),
 
+    // API key Freshdesk của tenant (groups.config) lưu mã hóa bằng APP_KEY (finding N12): true (mặc định) = lần lưu mới ghi dạng mã hóa
+    // `enc:v1:...`; false = ghi dạng rõ như trước. Đọc luôn hiểu cả hai dạng. QUAY LUI về mã cũ: chạy `php artisan cti:freshdesk-keys decrypt --apply`
+    // TRƯỚC, nếu không mã cũ đọc chuỗi mã hóa như một API key và Freshdesk trả 401.
+    'encrypt_freshdesk_key' => filter_var(env('CTI_ENCRYPT_FRESHDESK_KEY', true), FILTER_VALIDATE_BOOLEAN),
+
     // Log che số điện thoại khách, chỉ giữ 3 số cuối (finding N11); false = quay về ghi nguyên số như trước.
     'log_mask_phone' => filter_var(env('CTI_LOG_MASK_PHONE', true), FILTER_VALIDATE_BOOLEAN),
 
