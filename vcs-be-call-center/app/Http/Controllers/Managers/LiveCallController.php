@@ -36,7 +36,7 @@ class LiveCallController extends Controller
         $httpStatus = self::HTTP_STATUS_BY_RESULT[$result['status']];
 
         if ($httpStatus !== 200) {
-            \Log::warning("[LiveCallController@resolve] ext={$extension} phone=".\App\Services\PhoneMask::mask($phone)." status={$result['status']}: {$result['message']}");
+            \Log::warning("[LiveCallController@resolve] ext={$extension} phone=".\App\Services\PhoneMask::mask($phone)." status={$result['status']}: ".\App\Services\PhoneMask::scrub((string) $result['message']));
         }
 
         return response()->json([
