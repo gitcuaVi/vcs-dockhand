@@ -24,6 +24,7 @@ use App\Services\CallReportService;
 use App\Services\ConferenceMergePlan;
 use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\HotdeskAgentResolver;
+use App\Services\PhoneMask;
 use App\Services\RecordingConverter;
 use App\Services\ReportTimeWindow;
 use App\Services\SupervisorConferenceResolver;
@@ -1046,7 +1047,7 @@ class CallTicketController extends Controller
             $res = $this->executeCurl($requestUrl, 'POST', json_encode($ticketPayload), $headers);
 
             if (! isset($res['code']) || ($res['code'] != 200 && $res['code'] != 201) || ! isset($res['data']['id'])) {
-                \Log::warning('[CallTicket] Tạo vé Freshdesk thất bại: '.json_encode($res));
+                \Log::warning('[CallTicket] Tạo vé Freshdesk thất bại: '.PhoneMask::scrub((string) json_encode($res)));
 
                 return response([
                     'code' => 406,
@@ -1244,7 +1245,7 @@ class CallTicketController extends Controller
         );
 
         if (! isset($res['code']) || ($res['code'] != 200 && $res['code'] != 201)) {
-            \Log::warning("[CallTicket] Không thể cập nhật tên Contact {$contactId}: ".json_encode($res));
+            \Log::warning("[CallTicket] Không thể cập nhật tên Contact {$contactId}: ".PhoneMask::scrub((string) json_encode($res)));
 
             return ['status' => 'error', 'message' => 'Không thể cập nhật tên Contact Freshdesk theo số điện thoại.'];
         }
@@ -1286,7 +1287,7 @@ class CallTicketController extends Controller
             );
             if (! isset($res['code']) || $res['code'] != 200 || ! is_array($res['data'])) {
                 $searchFailed = true;
-                \Log::warning("[CallTicket] Tra Contact theo {$field} thất bại: ".json_encode($res));
+                \Log::warning("[CallTicket] Tra Contact theo {$field} thất bại: ".PhoneMask::scrub((string) json_encode($res)));
 
                 continue;
             }
@@ -2124,13 +2125,13 @@ class CallTicketController extends Controller
 
         $sessionCount = count($sessions);
         if ($sessionCount === 0) {
-            \Log::info("[CallTicket] Fallback CDR Resolver: Không tìm thấy phiên cuộc gọi phù hợp cho số {$customerPhone} và Ext {$agentExt}.");
+            \Log::info("[CallTicket] Fallback CDR Resolver: Không tìm thấy phiên cuộc gọi phù hợp cho số ".PhoneMask::mask((string) $customerPhone)." và Ext {$agentExt}.");
 
             return ['status' => 'pending'];
         }
 
         if ($sessionCount > 1) {
-            \Log::warning("[CallTicket] Fallback CDR Resolver: Phát hiện {$sessionCount} phiên cuộc gọi trùng khớp cho số {$customerPhone}, từ chối gán nhầm.");
+            \Log::warning("[CallTicket] Fallback CDR Resolver: Phát hiện {$sessionCount} phiên cuộc gọi trùng khớp cho số ".PhoneMask::mask((string) $customerPhone).', từ chối gán nhầm.');
 
             return ['status' => 'ambiguous'];
         }
@@ -2367,7 +2368,7 @@ class CallTicketController extends Controller
 
             return false;
         } catch (\Exception $e) {
-            \Log::warning("[hasAnsweredContactBetween] Lỗi đọc CDR kiểm tra liên hệ với {$phone}: ".$e->getMessage());
+            \Log::warning("[hasAnsweredContactBetween] Lỗi đọc CDR kiểm tra liên hệ với ".PhoneMask::mask((string) $phone).': '.PhoneMask::scrub($e->getMessage()));
 
             return false;
         }
@@ -2609,14 +2610,14 @@ class CallTicketController extends Controller
             $sinceTimestamp = ($firstCall && ! empty($firstTimestamp)) ? $firstTimestamp : strtotime((string) $recentMissed->created_at);
             $wasContacted = ! $isTicketExpired && $this->hasAnsweredContactBetween($phone, $sinceTimestamp, $callTimestamp, $scopeTenantId);
             if ($wasContacted) {
-                \Log::info("[processMissedCallLogic] Số {$phone} đã được liên hệ sau cuộc nhỡ đầu tiên của Ticket #{$existingTicketId} -> tạo Ticket nhỡ mới cho cuộc {$uniqueId}");
+                \Log::info('[processMissedCallLogic] Số '.PhoneMask::mask((string) $phone)." đã được liên hệ sau cuộc nhỡ đầu tiên của Ticket #{$existingTicketId} -> tạo Ticket nhỡ mới cho cuộc {$uniqueId}");
             }
 
             // Ticket còn mở trên Freshdesk mới gộp (Agent đã đóng / Resolved thì cuộc nhỡ mới là việc mới); chỉ hỏi khi 2 điều kiện kia đã đúng
             $ticketStatus = (! $isTicketExpired && ! $wasContacted) ? $this->freshdeskTicketStatus($domain, $apiKey, (string) $existingTicketId) : null;
             $shouldMerge = \App\Services\MissedTicketMergePolicy::shouldMerge(! $isTicketExpired, $ticketStatus, $wasContacted);
             if (! $isTicketExpired && ! $wasContacted && ! $shouldMerge) {
-                \Log::info("[processMissedCallLogic] Ticket nhỡ #{$existingTicketId} của số {$phone} không còn mở (trạng thái: ".($ticketStatus ?? 'không hỏi được').") -> tạo Ticket nhỡ mới cho cuộc {$uniqueId}");
+                \Log::info("[processMissedCallLogic] Ticket nhỡ #{$existingTicketId} của số ".PhoneMask::mask((string) $phone).' không còn mở (trạng thái: '.($ticketStatus ?? 'không hỏi được').") -> tạo Ticket nhỡ mới cho cuộc {$uniqueId}");
             }
 
             if ($shouldMerge) {
@@ -2743,7 +2744,7 @@ class CallTicketController extends Controller
             }
             $newTicketId = ($res && isset($res['data']['id'])) ? $res['data']['id'] : null;
             if (! $newTicketId) {
-                \Log::warning('[handleMissedCall] Tạo vé Freshdesk thất bại: '.json_encode($res).' | Payload: '.json_encode($ticketPayload));
+                \Log::warning('[handleMissedCall] Tạo vé Freshdesk thất bại: '.PhoneMask::scrub((string) json_encode($res)).' | Payload: '.PhoneMask::scrub((string) json_encode($ticketPayload)));
                 $failureDetail = self::describeFreshdeskFailure($res);
             } elseif ($createdEarlier === null) {
                 \App\Services\Freshdesk\FreshdeskMirror::applyTicket($mergeTenantId, (array) $res['data']);

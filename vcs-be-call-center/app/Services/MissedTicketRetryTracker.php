@@ -174,8 +174,10 @@ final class MissedTicketRetryTracker
     {
         $phone = $context['so_khach'] ?? '?';
         $time = $context['gio_goi'] ?? '?';
+        // Số đã che (context): số đầy đủ xem ở màn Lịch sử theo mã cuộc gọi (bản ghi liên kết vẫn lưu số khách)
+        $hint = PhoneMask::enabled() ? ' (số đầy đủ xem ở màn Lịch sử theo mã cuộc gọi)' : '';
         Log::channel(self::LOG_CHANNEL)->error(
-            "CẦN TẠO TICKET THỦ CÔNG: cuộc nhỡ {$callId} số {$phone} lúc {$time} đã thử {$attempts} lần không tạo được Ticket Freshdesk",
+            "CẦN TẠO TICKET THỦ CÔNG: cuộc nhỡ {$callId} số {$phone} lúc {$time} đã thử {$attempts} lần không tạo được Ticket Freshdesk{$hint}",
             $context
         );
     }
@@ -184,7 +186,7 @@ final class MissedTicketRetryTracker
     {
         return array_filter([
             'ma_cuoc_goi' => (string) ($call['call_uniqueid'] ?? ''),
-            'so_khach' => (string) ($call['customer_phone'] ?? ''),
+            'so_khach' => PhoneMask::mask((string) ($call['customer_phone'] ?? '')),
             'gio_goi' => (string) ($call['call_time'] ?? ''),
             'hang_doi' => (string) ($call['queue'] ?? ''),
             'lan_thu' => $attempts,

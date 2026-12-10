@@ -6,6 +6,7 @@ use App\Http\Controllers\Managers\CallTicketController;
 use App\Models\CallTicketAssociation;
 use App\Services\MissedCallTenantResolver;
 use App\Services\MissedTicketRetryTracker;
+use App\Services\PhoneMask;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -279,7 +280,7 @@ class SyncMissedCallTickets extends Command
 
             if (! empty($res['success']) && empty($res['ticket_failed'])) {
                 $ticketId = $res['ticket_id'] ?? ($res['data']->ticket_id ?? 'N/A');
-                $this->info(" -> Đã tạo/gộp Ticket #{$ticketId} cho số {$call['customer_phone']} ({$call['call_uniqueid']})");
+                $this->info(" -> Đã tạo/gộp Ticket #{$ticketId} cho số ".PhoneMask::mask((string) $call['customer_phone'])." ({$call['call_uniqueid']})");
                 $successCount++;
             } elseif (empty($res['ticket_failed'])) {
                 $this->warn(" -> Bỏ qua {$call['call_uniqueid']}: ".($res['message'] ?? 'Không rõ lý do'));

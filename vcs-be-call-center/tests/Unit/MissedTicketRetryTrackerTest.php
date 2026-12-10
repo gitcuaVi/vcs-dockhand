@@ -42,7 +42,7 @@ class MissedTicketRetryTrackerTest extends TestCase
 
     public function test_first_failure_logs_warning_and_counts_one_attempt(): void
     {
-        $this->channel->shouldReceive('warning')->once()->with(Mockery::pattern('/lần 1\/6/'), Mockery::on(fn ($ctx) => $ctx['loi'] === 'Freshdesk quá hạn mức (429)' && $ctx['so_khach'] === '0365186563'));
+        $this->channel->shouldReceive('warning')->once()->with(Mockery::pattern('/lần 1\/6/'), Mockery::on(fn ($ctx) => $ctx['loi'] === 'Freshdesk quá hạn mức (429)' && $ctx['so_khach'] === '*******563'));
 
         (new MissedTicketRetryTracker)->recordFailure($this->call, 0, 'Freshdesk quá hạn mức (429)', self::NOW);
 
@@ -54,7 +54,7 @@ class MissedTicketRetryTrackerTest extends TestCase
 
     public function test_last_failure_alerts_manual_ticket_once(): void
     {
-        $this->channel->shouldReceive('error')->once()->with(Mockery::pattern('/CẦN TẠO TICKET THỦ CÔNG.*0365186563.*6 lần/'), Mockery::any());
+        $this->channel->shouldReceive('error')->once()->with(Mockery::pattern('/CẦN TẠO TICKET THỦ CÔNG.*\*\*\*\*\*\*\*563.*6 lần/'), Mockery::any());
         $tracker = new MissedTicketRetryTracker;
 
         $tracker->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
@@ -62,6 +62,27 @@ class MissedTicketRetryTrackerTest extends TestCase
         $tracker->markExhaustedAlert($this->call, 6, self::NOW);
 
         $this->assertTrue($tracker->state($this->call['call_uniqueid'], 0)['alerted']);
+    }
+
+    public function test_manual_alert_masks_the_phone_and_points_to_the_history_screen(): void
+    {
+        $this->channel->shouldReceive('error')->once()->with(
+            Mockery::on(fn ($msg) => str_contains($msg, 'số *******563') && ! str_contains($msg, '0365186563') && str_contains($msg, 'Lịch sử')),
+            Mockery::on(fn ($ctx) => $ctx['so_khach'] === '*******563' && ! str_contains(json_encode($ctx), '0365186563'))
+        );
+
+        (new MissedTicketRetryTracker)->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
+    }
+
+    public function test_kill_switch_logs_the_full_phone_again(): void
+    {
+        config(['app.log_mask_phone' => false]);
+        $this->channel->shouldReceive('error')->once()->with(
+            Mockery::on(fn ($msg) => str_contains($msg, 'số 0365186563') && ! str_contains($msg, 'Lịch sử')),
+            Mockery::on(fn ($ctx) => $ctx['so_khach'] === '0365186563')
+        );
+
+        (new MissedTicketRetryTracker)->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
     }
 
     public function test_recovered_logs_ticket_and_clears_state(): void

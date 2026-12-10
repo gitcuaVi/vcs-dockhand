@@ -87,6 +87,9 @@ return [
     // tìm Ticket đã tạo ở lần trước trước khi tạo mới; false = quay về cách chạy cũ (không khóa, không tìm lại).
     'missed_call_guard' => filter_var(env('CTI_MISSED_CALL_GUARD', true), FILTER_VALIDATE_BOOLEAN),
 
+    // Log che số điện thoại khách, chỉ giữ 3 số cuối (finding N11); false = quay về ghi nguyên số như trước.
+    'log_mask_phone' => filter_var(env('CTI_LOG_MASK_PHONE', true), FILTER_VALIDATE_BOOLEAN),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration

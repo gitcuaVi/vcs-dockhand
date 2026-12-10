@@ -106,6 +106,8 @@ services:
       CTI_BOOTSTRAP_ALWAYS: ${CTI_BOOTSTRAP_ALWAYS:-false}
       # Finding N5: GUARD=false (quay lui) = cuộc nhỡ không khóa theo cuộc gọi, thử lại không tìm Ticket đã tạo (mặc định: bật)
       CTI_MISSED_CALL_GUARD: ${CTI_MISSED_CALL_GUARD:-true}
+      # Finding N11: LOG_MASK_PHONE=false (quay lui) = log ghi nguyên số điện thoại khách như trước (mặc định: che, giữ 3 số cuối)
+      CTI_LOG_MASK_PHONE: ${CTI_LOG_MASK_PHONE:-true}
       # Máy chủ file ghi âm của tổng đài (cổng RECORDING_PORT), nơi cti-backend tải WAV về để chuyển sang OGG
       RECORDING_URL: ${RECORDING_URL:-}
       # Khoá tạo mã kiểm tra trong link ghi âm (bắt buộc, tối thiểu 16 ký tự; đổi khoá: xem RECORDING_LINK_SECRET_PREVIOUS)
