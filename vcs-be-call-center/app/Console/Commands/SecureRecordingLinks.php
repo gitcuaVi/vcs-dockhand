@@ -6,14 +6,17 @@ namespace App\Console\Commands;
 
 use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\RecordingConverter;
+use App\Services\RecordingLinkSecret;
 use App\Services\RecordingStorage;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 use Throwable;
 
 /**
  * Finding A2 review DH01: chuyển file ghi âm OGG sang tên không đoán được (RecordingConverter::oggFilename).
- * 1. Đổi tên file recording-<mã cuộc gọi>.ogg -> recording-<mã cuộc gọi>-<mã kiểm tra>.ogg.
+ * 1. Đổi tên file recording-<mã cuộc gọi>.ogg -> recording-<mã cuộc gọi>-<mã kiểm tra>.ogg. Cũng dùng khi đổi RECORDING_LINK_SECRET:
+ *    file có mã kiểm tra theo khoá cũ (APP_KEY hoặc RECORDING_LINK_SECRET_PREVIOUS) được đổi sang mã theo khoá mới.
  * 2. Sửa call_ticket_associations.recording_url sang link mới.
  * 3. Sửa link trong Private Note Freshdesk (freshdesk_note_id) qua API.
  * Mặc định chỉ in ra việc sẽ làm; thêm --apply mới thay đổi. Chạy lại an toàn: phần đã chuyển thì bỏ qua.
@@ -38,11 +41,18 @@ final class SecureRecordingLinks extends Command
     private bool $apply = false;
 
     /** @var array<string, int> */
-    private array $stats = ['files' => 0, 'renamed' => 0, 'links' => 0, 'notes' => 0, 'notes_failed' => 0];
+    private array $stats = ['files' => 0, 'renamed' => 0, 'links' => 0, 'notes' => 0, 'notes_failed' => 0, 'unknown' => 0];
 
     public function handle(): int
     {
         $this->apply = (bool) $this->option('apply');
+        try {
+            RecordingLinkSecret::current();
+        } catch (RuntimeException $e) {
+            $this->error($e->getMessage());
+
+            return self::FAILURE;
+        }
         $this->info($this->apply ? '== CHẠY THẬT ==' : '== CHẠY THỬ (không thay đổi gì, thêm --apply để thực hiện) ==');
 
         foreach ($this->pendingFiles() as [$oldName, $newName]) {
@@ -54,8 +64,8 @@ final class SecureRecordingLinks extends Command
             $this->updateLinks($oldName, $newName);
         }
 
-        $this->table(['File', 'Đã đổi tên', 'Link DB', 'Note đã sửa', 'Note lỗi'], [[
-            $this->stats['files'], $this->stats['renamed'], $this->stats['links'], $this->stats['notes'], $this->stats['notes_failed'],
+        $this->table(['File', 'Đã đổi tên', 'Link DB', 'Note đã sửa', 'Note lỗi', 'Bỏ qua (mã lạ)'], [[
+            $this->stats['files'], $this->stats['renamed'], $this->stats['links'], $this->stats['notes'], $this->stats['notes_failed'], $this->stats['unknown'],
         ]]);
 
         return $this->stats['notes_failed'] > 0 ? self::FAILURE : self::SUCCESS;
@@ -74,17 +84,42 @@ final class SecureRecordingLinks extends Command
             if (preg_match(self::OLD_NAME, $name, $m) !== 1) {
                 continue;
             }
-            $safeId = $m[1];
-            $tagged = $this->stripTag($safeId);
-            if ($tagged !== null && RecordingConverter::oggFilenameForSafeId($tagged) === $name) {
-                continue;
+            $target = $this->targetName($name, $m[1]);
+            if ($target !== null) {
+                $pending[] = [$name, $target];
             }
-            $pending[] = [$name, RecordingConverter::oggFilenameForSafeId($safeId)];
         }
         sort($pending);
         $limit = (int) $this->option('limit');
 
         return $limit > 0 ? array_slice($pending, 0, $limit) : $pending;
+    }
+
+    /**
+     * Tên mới của file, hoặc null nếu không cần đổi:
+     * - Chưa có mã kiểm tra (tên cũ): gắn mã theo khoá hiện tại.
+     * - Mã đúng theo khoá hiện tại: bỏ qua.
+     * - Mã đúng theo khoá cũ (APP_KEY hoặc RECORDING_LINK_SECRET_PREVIOUS): thay bằng mã theo khoá hiện tại.
+     * - Mã không khớp khoá nào: không đoán, bỏ qua và báo (tránh nối thêm mã thứ hai vào tên file).
+     */
+    private function targetName(string $name, string $safeId): ?string
+    {
+        $callId = $this->stripTag($safeId);
+        if ($callId === null) {
+            return RecordingConverter::oggFilenameForSafeId($safeId);
+        }
+        if (RecordingConverter::oggFilenameForSafeId($callId) === $name) {
+            return null;
+        }
+        foreach (RecordingLinkSecret::previous() as $oldSecret) {
+            if (RecordingConverter::oggFilenameForSafeId($callId, $oldSecret) === $name) {
+                return RecordingConverter::oggFilenameForSafeId($callId);
+            }
+        }
+        $this->warn("Bỏ qua {$name}: mã kiểm tra không khớp khoá hiện tại hay khoá cũ nào");
+        $this->stats['unknown']++;
+
+        return null;
     }
 
     /** "<mã>-<mã kiểm tra>" -> "<mã>"; không có đuôi mã kiểm tra thì null */
@@ -99,6 +134,11 @@ final class SecureRecordingLinks extends Command
     {
         $dir = (new RecordingConverter)->getStorageDir();
         $storage = app(RecordingStorage::class);
+        if (is_file($dir.DIRECTORY_SEPARATOR.$newName)) {
+            $this->error("  Bỏ qua {$oldName}: đã có file {$newName}");
+
+            return false;
+        }
         try {
             if (! $storage->isLocal()) {
                 $storage->disk()->move($oldName, $newName);

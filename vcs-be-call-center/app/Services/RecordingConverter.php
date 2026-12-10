@@ -55,10 +55,10 @@ class RecordingConverter
         return self::oggFilenameForSafeId($this->sanitizeCallId($callId));
     }
 
-    public static function oggFilenameForSafeId(string $safeCallId): string
+    /** $secret: để trống thì dùng khoá hiện tại (RecordingLinkSecret::current, bắt buộc phải đặt) */
+    public static function oggFilenameForSafeId(string $safeCallId, ?string $secret = null): string
     {
-        $secret = (string) (config('app.recording_link_secret') ?: config('app.key'));
-        $tag = substr(hash_hmac('sha256', 'recording:'.$safeCallId, $secret), 0, self::LINK_TAG_LENGTH);
+        $tag = RecordingLinkSecret::tag($safeCallId, $secret ?? RecordingLinkSecret::current());
 
         return "recording-{$safeCallId}-{$tag}.ogg";
     }

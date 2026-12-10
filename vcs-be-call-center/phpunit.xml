@@ -37,6 +37,7 @@
         <env name="MICTI_HOST" value="micti" force="true"/>
         <env name="AMI_HOST" value="" force="true"/>
         <!-- Test không phụ thuộc .env của máy: test nào cần thì tự bật qua config() -->
+        <env name="RECORDING_LINK_SECRET" value="test-recording-link-secret-0123456789" force="true"/>
         <env name="CTI_BOOTSTRAP_ADMIN_EMAILS" value="" force="true"/>
         <env name="CTI_TENANT_NAME" value="" force="true"/>
         <env name="DB_SHARED_CONNECTION" value="" force="true"/>

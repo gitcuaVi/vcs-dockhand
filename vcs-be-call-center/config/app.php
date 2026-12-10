@@ -72,8 +72,12 @@ return [
     'recording_url' => env('RECORDING_URL'),
 
     // Khoá tạo mã kiểm tra trong tên file ghi âm OGG (link công khai không đoán được, finding A2).
-    // Để trống thì dùng APP_KEY. Đổi khoá làm mọi link ghi âm cũ hết hiệu lực.
+    // Bắt buộc đặt riêng (tối thiểu 16 ký tự), không dùng chung APP_KEY. Đổi khoá: đặt khoá cũ vào RECORDING_LINK_SECRET_PREVIOUS
+    // (không đặt thì khoá cũ là APP_KEY) rồi chạy `php artisan cti:recordings-secure-links --apply` để đổi tên file và sửa link.
     'recording_link_secret' => env('RECORDING_LINK_SECRET'),
+    'recording_link_previous_secret' => env('RECORDING_LINK_SECRET_PREVIOUS'),
+    // Rào chặn khẩn: false = thiếu RECORDING_LINK_SECRET thì quay về APP_KEY như trước (chỉ ghi cảnh báo)
+    'recording_link_secret_required' => filter_var(env('RECORDING_LINK_SECRET_REQUIRED', true), FILTER_VALIDATE_BOOLEAN),
 
     // Cron cuộc nhỡ khi có từ 2 tenant dùng hàng đợi (finding N4): true = xác định tenant theo hàng đợi / hotline và tạo Ticket
     // đúng tenant; false (rào chặn khẩn) = không tự tạo Ticket khi có từ 2 tenant, chỉ cảnh báo. Có đúng 1 tenant thì không ảnh hưởng.

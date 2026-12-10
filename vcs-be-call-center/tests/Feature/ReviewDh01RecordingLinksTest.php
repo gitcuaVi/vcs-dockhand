@@ -5,14 +5,17 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\RecordingConverter;
+use App\Services\RecordingLinkSecret;
 use App\Services\RecordingStorage;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request as HttpRequest;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
+use RuntimeException;
 use Tests\Support\CreatesMitekTables;
 use Tests\TestCase;
 
@@ -103,8 +106,118 @@ final class ReviewDh01RecordingLinksTest extends TestCase
         $this->assertMatchesRegularExpression(RecordingStorage::FILENAME_PATTERN, $name);
         $this->assertNotSame('recording-1795000001_11.ogg', $name);
 
-        config(['app.recording_link_secret' => 'bi-mat-khac']);
+        config(['app.recording_link_secret' => 'bi-mat-khac-dai-hon']);
         $this->assertNotSame($name, (new RecordingConverter)->oggFilename('1795000001.11'), 'Không có khoá thì không suy ra được tên');
+    }
+
+    // ---------- Khoá riêng bắt buộc ----------
+
+    #[Test]
+    public function missing_secret_is_refused_instead_of_falling_back_to_app_key(): void
+    {
+        config(['app.recording_link_secret' => null]);
+
+        $this->expectException(RuntimeException::class);
+        (new RecordingConverter)->oggFilename('1795000001.11');
+    }
+
+    #[Test]
+    public function too_short_secret_is_refused(): void
+    {
+        config(['app.recording_link_secret' => 'ngan']);
+
+        $this->expectException(RuntimeException::class);
+        (new RecordingConverter)->oggFilename('1795000001.11');
+    }
+
+    #[Test]
+    public function kill_switch_falls_back_to_app_key_with_a_warning(): void
+    {
+        RecordingLinkSecret::resetWarning();
+        config(['app.recording_link_secret' => null, 'app.recording_link_secret_required' => false]);
+        Log::spy();
+
+        $name = (new RecordingConverter)->oggFilename('1795000001.11');
+
+        $this->assertSame(RecordingConverter::oggFilenameForSafeId('1795000001_11', (string) config('app.key')), $name);
+        Log::shouldHaveReceived('warning')->once();
+    }
+
+    #[Test]
+    public function secure_links_command_refuses_to_run_without_a_secret(): void
+    {
+        config(['app.recording_link_secret' => null]);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertFailed();
+    }
+
+    // ---------- Đổi khoá: file đã có mã theo khoá cũ ----------
+
+    /** File và liên kết đã có mã kiểm tra theo khoá cũ (khoá đã dùng trước khi đổi) */
+    private function seedRecordingTaggedWith(string $oldSecret, string $callId, string $ticketId, string $noteId): string
+    {
+        $name = RecordingConverter::oggFilenameForSafeId(str_replace('.', '_', $callId), $oldSecret);
+        file_put_contents($this->recordingsDir().'/'.$name, 'OggS-du-lieu');
+        DB::table('call_ticket_associations')->insert([
+            'call_uniqueid' => $callId, 'ticket_id' => $ticketId, 'customer_phone' => '0909', 'status' => 'assigned',
+            'recording_url' => self::APP_URL.'/uploads/recordings/'.$name, 'freshdesk_note_id' => $noteId,
+        ]);
+
+        return $name;
+    }
+
+    #[Test]
+    public function apply_replaces_tag_made_with_app_key_by_tag_of_the_new_secret_without_double_tag(): void
+    {
+        $old = $this->seedRecordingTaggedWith((string) config('app.key'), '1795000007.1', '500', '77');
+        $newName = (new RecordingConverter)->oggFilename('1795000007.1');
+        $this->fakeFreshdeskNote('500', '77', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        $this->assertMatchesRegularExpression('/^recording-1795000007_1-[0-9a-f]{20}\.ogg$/', $newName);
+        $this->assertSame([$newName], array_map('basename', glob($this->recordingsDir().'/*.ogg')));
+        $this->assertSame(self::APP_URL.'/uploads/recordings/'.$newName, DB::table('call_ticket_associations')->value('recording_url'));
+        Http::assertSent(fn (HttpRequest $r): bool => $r->method() === 'PUT' && str_contains((string) $r['body'], $newName));
+    }
+
+    #[Test]
+    public function apply_uses_the_previous_secret_setting_when_given(): void
+    {
+        $previous = 'khoa-cu-truoc-day-0123456789';
+        config(['app.recording_link_previous_secret' => $previous]);
+        $old = $this->seedRecordingTaggedWith($previous, '1795000008.1', '501', '78');
+        $newName = (new RecordingConverter)->oggFilename('1795000008.1');
+        $this->fakeFreshdeskNote('501', '78', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        $this->assertFileExists($this->recordingsDir().'/'.$newName);
+        $this->assertFileDoesNotExist($this->recordingsDir().'/'.$old);
+    }
+
+    #[Test]
+    public function file_with_a_tag_of_no_known_secret_is_left_untouched(): void
+    {
+        $old = $this->seedRecordingTaggedWith('khoa-la-khong-ai-biet-0123456789', '1795000009.1', '502', '79');
+        $this->fakeFreshdeskNote('502', '79', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        $this->assertSame([$old], array_map('basename', glob($this->recordingsDir().'/*.ogg')), 'Không đổi tên, không nối thêm mã thứ hai');
+        Http::assertNotSent(fn (HttpRequest $r): bool => $r->method() === 'PUT');
+    }
+
+    #[Test]
+    public function dry_run_does_not_rename_a_file_tagged_with_the_old_secret(): void
+    {
+        $old = $this->seedRecordingTaggedWith((string) config('app.key'), '1795000010.1', '503', '80');
+        $this->fakeFreshdeskNote('503', '80', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links')->assertSuccessful();
+
+        $this->assertFileExists($this->recordingsDir().'/'.$old);
+        Http::assertNotSent(fn (HttpRequest $r): bool => $r->method() === 'PUT');
     }
 
     #[Test]
