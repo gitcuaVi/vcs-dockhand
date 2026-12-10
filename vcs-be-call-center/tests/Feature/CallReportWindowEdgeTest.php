@@ -110,6 +110,60 @@ final class CallReportWindowEdgeTest extends TestCase
         }
     }
 
+    /**
+     * Các câu truy vấn kiểm "cuộc đã bắt đầu trước mốc đầu" (calldate < mốc đầu) trong lúc dựng báo cáo.
+     *
+     * @return array<int, array{sql: string, bindings: array<int, mixed>}>
+     */
+    private function earlierLookups(callable $run): array
+    {
+        $queries = [];
+        DB::connection('asteriskcdrdb')->listen(function ($query) use (&$queries): void {
+            if (str_contains($query->sql, '"calldate" < ?')) {
+                $queries[] = ['sql' => $query->sql, 'bindings' => $query->bindings];
+            }
+        });
+        $run();
+
+        return $queries;
+    }
+
+    #[Test]
+    public function the_lookup_of_calls_started_before_the_window_reads_only_calls_of_the_window(): void
+    {
+        // N10: 40 cuộc của người khác trong 6 giờ trước kỳ không được nạp vào bộ nhớ
+        foreach (range(1, 40) as $i) {
+            $this->cdr("1796300000.{$i}", "1796300000.{$i}", '0911111111', '5000', 'Queue', 'NO ANSWER', '2026-12-04 08:30:00', 0, 'PJSIP/T-0001', 'Local/2000@x');
+        }
+
+        $queries = $this->earlierLookups(fn () => $this->callIds('10:00:30', '12:00:00'));
+
+        $this->assertNotEmpty($queries);
+        foreach ($queries as $query) {
+            $this->assertStringContainsString('"linkedid" in', $query['sql'], 'Phải lọc theo mã cuộc gọi của kỳ báo cáo');
+            $this->assertNotContains('1796300000.1', $query['bindings']);
+        }
+    }
+
+    #[Test]
+    public function the_lookup_is_split_into_chunks_for_a_large_window(): void
+    {
+        $rows = [];
+        foreach (range(1, 1100) as $i) {
+            $rows[] = [
+                'uniqueid' => "1796310000.{$i}", 'linkedid' => "1796310000.{$i}", 'src' => '0922222222', 'dst' => '5000', 'lastapp' => 'Queue',
+                'disposition' => 'NO ANSWER', 'calldate' => '2026-12-04 11:00:00', 'billsec' => 0, 'duration' => 15, 'channel' => 'PJSIP/T-0002', 'dstchannel' => 'Local/2000@x',
+            ];
+        }
+        foreach (array_chunk($rows, 100) as $chunk) {
+            DB::connection('asteriskcdrdb')->table('cdr')->insert($chunk);
+        }
+
+        $queries = $this->earlierLookups(fn () => $this->callIds('10:00:30', '12:00:00'));
+
+        $this->assertGreaterThanOrEqual(3, count($queries), '1100 cuộc chia thành ít nhất 3 đợt (500/đợt)');
+    }
+
     #[Test]
     public function call_starting_exactly_at_the_window_start_is_included(): void
     {

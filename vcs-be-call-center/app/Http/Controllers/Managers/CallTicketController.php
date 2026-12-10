@@ -22,6 +22,7 @@ use App\Services\CallbackCaseStore;
 use App\Services\CallFlowService;
 use App\Services\CallReportService;
 use App\Services\ConferenceMergePlan;
+use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\HotdeskAgentResolver;
 use App\Services\RecordingConverter;
 use App\Services\ReportTimeWindow;
@@ -31,6 +32,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -52,7 +54,10 @@ class CallTicketController extends Controller
 
     private const SESSION_INVALID = 'Phiên làm việc không hợp lệ. Vui lòng tải lại trang.';
 
-    private const PBX_UNAVAILABLE = 'Không kết nối được tổng đài. Vui lòng thử lại hoặc báo quản trị viên.';
+    /** Thời gian giữ khóa xử lý một cuộc nhỡ (đủ cho tra Contact + tạo Ticket; tự nhả nếu tiến trình chết) */
+    private const MISSED_CALL_LOCK_SECONDS = 180;
+
+    private const PBX_UNAVAILABLE ='Không kết nối được tổng đài. Vui lòng thử lại hoặc báo quản trị viên.';
 
     private const RECORDING_UNAVAILABLE = 'Chưa lấy được file ghi âm của cuộc gọi này. Vui lòng thử lại sau ít phút.';
 
@@ -107,20 +112,17 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Lấy thông tin xác thực Freshdesk (Domain & API Key):
-     * Ưu tiên: Request param -> CSDL (bảng groups.config / freshdesk_config) -> Fallback credentials hệ thống
+     * Lấy thông tin xác thực Freshdesk (Domain & API Key).
+     * Finding T10: ưu tiên cấu hình của tenant trong CSDL (groups.config); domain / key client gửi lên chỉ dùng khi tenant
+     * chưa cấu hình (ví dụ môi trường cũ). Domain client gửi còn bị CtiInputGuard giới hạn ở *.freshdesk.com hoặc tên miền riêng
+     * người vận hành cho phép, và api_key client gửi bị gỡ khỏi request.
      */
     private function getFreshdeskCredentials(?Request $request = null, ?int $tenantId = null)
     {
         $reqDomain = $request ? ($request->input('domain') ?: $request->input('freshdesk_domain')) : null;
         $reqApiKey = $request ? ($request->input('api_key') ?: $request->input('apiKey') ?: $request->input('freshdesk_api_key')) : null;
-
-        if (! empty($reqDomain) && ! empty($reqApiKey)) {
-            return [
-                'domain' => preg_replace('#^https?://#', '', rtrim($reqDomain, '/')),
-                'api_key' => trim($reqApiKey),
-            ];
-        }
+        $dbDomain = null;
+        $dbKey = null;
 
         try {
             // Tenant truyền tường minh (cron cuộc nhỡ): chỉ lấy Freshdesk của đúng tenant đó, không rơi sang tenant khác (finding N4)
@@ -135,25 +137,28 @@ class CallTicketController extends Controller
                 if (is_array($cfg)) {
                     $dbDomain = ! empty($cfg['domain']) ? $cfg['domain'] : ($cfg['freshdesk']['domain'] ?? ($cfg['freshdesk']['freshdesk_domain'] ?? null));
                     $dbKey = ! empty($cfg['api_key']) ? $cfg['api_key'] : ($cfg['freshdesk']['api_key'] ?? ($cfg['freshdesk']['apiKey'] ?? null));
-
-                    $finalDomain = $reqDomain ?: $dbDomain;
-                    $finalKey = $reqApiKey ?: $dbKey;
-
-                    if (! empty($finalDomain) && ! empty($finalKey)) {
-                        return [
-                            'domain' => preg_replace('#^https?://#', '', rtrim($finalDomain, '/')),
-                            'api_key' => trim($finalKey),
-                        ];
-                    }
                 }
             }
         } catch (\Exception $e) {
             \Log::warning('[CallTicket] Lỗi lấy thông tin Freshdesk từ tenant: '.$e->getMessage());
         }
 
+        if (! empty($dbDomain) && ! empty($reqDomain) && strcasecmp(rtrim((string) preg_replace('#^https?://#', '', (string) $dbDomain), '/'), (string) $reqDomain) !== 0) {
+            \Log::warning('[CallTicket] Domain Freshdesk client gửi khác cấu hình của tenant, dùng cấu hình của tenant', ['client' => $reqDomain]);
+        }
+        $finalDomain = $dbDomain ?: $reqDomain;
+        $finalKey = $dbKey ?: $reqApiKey;
+
+        if (! empty($finalDomain) && ! empty($finalKey)) {
+            return [
+                'domain' => preg_replace('#^https?://#', '', rtrim((string) $finalDomain, '/')),
+                'api_key' => trim((string) $finalKey),
+            ];
+        }
+
         // Không gán cứng dữ liệu: Lấy động 100% từ request của client (iparams) hoặc CSDL hệ thống
         return [
-            'domain' => $reqDomain ? preg_replace('#^https?://#', '', rtrim($reqDomain, '/')) : null,
+            'domain' => $finalDomain ? preg_replace('#^https?://#', '', rtrim((string) $finalDomain, '/')) : null,
             'api_key' => null,
         ];
     }
@@ -163,6 +168,11 @@ class CallTicketController extends Controller
      */
     protected function executeCurl($url, $method, $data, $headers)
     {
+        if ($waiting = $this->freshdeskRateLimitedResult($url)) {
+            return $waiting;
+        }
+
+        $responseHeaders = [];
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
@@ -174,6 +184,7 @@ class CallTicketController extends Controller
         }
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
         curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, $this->collectResponseHeaders($responseHeaders));
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -186,10 +197,73 @@ class CallTicketController extends Controller
 
         $decoded = json_decode($response, true);
 
-        return [
+        return $this->noteFreshdeskRateLimit($url, [
             'code' => $httpCode,
             'data' => $decoded !== null ? $decoded : $response,
-        ];
+        ], $responseHeaders);
+    }
+
+    /**
+     * Finding T9: Freshdesk đang giới hạn domain này (một lần 429 trước đó, dùng chung với FreshdeskApi) thì không gọi nữa
+     * cho tới hết Retry-After; trả kết quả 429 ngay để nơi gọi xử lý như lỗi Freshdesk thông thường.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function freshdeskRateLimitedResult(string $url): ?array
+    {
+        $wait = FreshdeskApi::rateLimitedFor((string) parse_url($url, PHP_URL_HOST));
+        if ($wait <= 0) {
+            return null;
+        }
+
+        return $this->rateLimitedResult($wait);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function rateLimitedResult(int $retryAfter): array
+    {
+        $message = "Freshdesk đang giới hạn số lệnh gọi, thử lại sau {$retryAfter} giây.";
+
+        return ['code' => 429, 'error' => $message, 'data' => ['description' => $message], 'retry_after' => $retryAfter];
+    }
+
+    /**
+     * Finding T9: Freshdesk trả 429 thì đọc Retry-After và ghi nhận để mọi đường gọi cùng chờ.
+     *
+     * @param  array<string, mixed>  $result
+     * @param  array<string, string>  $responseHeaders  tên header viết thường
+     * @return array<string, mixed>
+     */
+    private function noteFreshdeskRateLimit(string $url, array $result, array $responseHeaders): array
+    {
+        if (($result['code'] ?? 0) !== 429) {
+            return $result;
+        }
+        $host = (string) parse_url($url, PHP_URL_HOST);
+        $wait = (int) ($responseHeaders['retry-after'] ?? 0) ?: FreshdeskApi::DEFAULT_RETRY_AFTER_SECONDS;
+        FreshdeskApi::markRateLimited($host, $wait);
+        \Log::warning("[CallTicket] Freshdesk 429 ({$host}), tạm dừng gọi {$wait}s");
+
+        return $result + ['retry_after' => $wait];
+    }
+
+    /**
+     * Hàm nhận từng dòng header của phản hồi cURL, lưu vào $store (khoá viết thường).
+     *
+     * @param  array<string, string>  $store
+     */
+    private function collectResponseHeaders(array &$store): \Closure
+    {
+        return static function ($curl, string $line) use (&$store): int {
+            $parts = explode(':', $line, 2);
+            if (count($parts) === 2) {
+                $store[strtolower(trim($parts[0]))] = trim($parts[1]);
+            }
+
+            return strlen($line);
+        };
     }
 
     /**
@@ -197,6 +271,11 @@ class CallTicketController extends Controller
      */
     private function executeMultipartCurl($url, array $fields, array $headers)
     {
+        if ($waiting = $this->freshdeskRateLimitedResult($url)) {
+            return $waiting;
+        }
+
+        $responseHeaders = [];
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
@@ -205,6 +284,7 @@ class CallTicketController extends Controller
         curl_setopt($ch, CURLOPT_POSTFIELDS, $fields);
         curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
         curl_setopt($ch, CURLOPT_TIMEOUT, 60);
+        curl_setopt($ch, CURLOPT_HEADERFUNCTION, $this->collectResponseHeaders($responseHeaders));
 
         $response = curl_exec($ch);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -217,10 +297,10 @@ class CallTicketController extends Controller
 
         $decoded = json_decode($response, true);
 
-        return [
+        return $this->noteFreshdeskRateLimit($url, [
             'code' => $httpCode,
             'data' => $decoded !== null ? $decoded : $response,
-        ];
+        ], $responseHeaders);
     }
 
     /**
@@ -1079,6 +1159,38 @@ class CallTicketController extends Controller
      * Trạng thái hiện tại của Ticket trên Freshdesk (2 Open, 3 Pending, 4 Resolved, 5 Closed...).
      * Ticket đã xóa / không tìm thấy trả 0 (coi như đã đóng); không hỏi được (mất kết nối, 429) trả null.
      */
+    /**
+     * Ticket cuộc nhỡ đã tạo cho cuộc gọi này ở lần thử trước (mô tả có "Mã cuộc gọi: ..."), tìm trong Ticket
+     * gần đây của người yêu cầu. Không hỏi được Freshdesk thì trả null (tạo Ticket như cũ, không chặn xử lý).
+     */
+    private function findTicketCreatedForCall($domain, $apiKey, ?int $requesterId, string $guestEmail, string $uniqueId, int $callTimestamp): ?string
+    {
+        if (empty($domain) || empty($apiKey) || ($requesterId === null && $guestEmail === '')) {
+            return null;
+        }
+        $filter = $requesterId !== null ? 'requester_id='.$requesterId : 'email='.rawurlencode($guestEmail);
+        $since = gmdate('Y-m-d\TH:i:s\Z', $callTimestamp - 3600);
+        $url = "https://{$domain}/api/v2/tickets?{$filter}&include=description&updated_since={$since}&per_page=30";
+
+        $res = $this->executeCurl($url, 'GET', [], $this->freshdeskJsonHeaders($apiKey));
+        if ((int) ($res['code'] ?? 0) !== 200 || ! is_array($res['data'] ?? null)) {
+            return null;
+        }
+        // Mã đứng riêng một đoạn: "1733.1" không được khớp nhầm "1733.12"
+        $marker = '/Mã cuộc gọi: '.preg_quote($uniqueId, '/').'(?![0-9A-Za-z._-])/u';
+        foreach ($res['data'] as $ticket) {
+            if (! is_array($ticket) || empty($ticket['id'])) {
+                continue;
+            }
+            $text = (string) ($ticket['description_text'] ?? '').' '.strip_tags((string) ($ticket['description'] ?? ''));
+            if (preg_match($marker, $text) === 1) {
+                return (string) $ticket['id'];
+            }
+        }
+
+        return null;
+    }
+
     private function freshdeskTicketStatus($domain, $apiKey, string $ticketId): ?int
     {
         if (empty($domain) || empty($apiKey) || ! ctype_digit($ticketId)) {
@@ -2261,7 +2373,38 @@ class CallTicketController extends Controller
         }
     }
 
+    /**
+     * Xử lý một cuộc nhỡ, mỗi cuộc chỉ một tiến trình tại một thời điểm (finding N5): hai lượt cron chồng nhau
+     * hoặc cron cùng API handle-missed-call không được cùng tạo Ticket cho một cuộc gọi.
+     * Công tắc quay lui: CTI_MISSED_CALL_GUARD=false (bỏ khóa và bước kiểm tra Ticket đã tạo trước đó).
+     */
     public function processMissedCallLogic($uniqueId, $phone, $queue = 'CSKH', $reason = 'ABANDON', $callTime = null, ?Request $request = null, ?int $tenantId = null)
+    {
+        if (! config('app.missed_call_guard', true) || empty($uniqueId) || empty($phone)) {
+            return $this->processMissedCallUnlocked($uniqueId, $phone, $queue, $reason, $callTime, $request, $tenantId);
+        }
+
+        $scopeKey = $tenantId ?? ($request ? (int) $request->input('groupId', 1) : 0);
+        $lock = Cache::lock('cti:missed-call:'.$scopeKey.':'.trim((string) $uniqueId), self::MISSED_CALL_LOCK_SECONDS);
+        if (! $lock->get()) {
+            \Log::info("[processMissedCallLogic] Cuộc {$uniqueId} đang được tiến trình khác xử lý, bỏ qua lượt này");
+
+            return [
+                'success' => true,
+                'code' => 200,
+                'is_locked' => true,
+                'message' => "Cuộc gọi {$uniqueId} đang được xử lý, bỏ qua lượt này.",
+            ];
+        }
+
+        try {
+            return $this->processMissedCallUnlocked($uniqueId, $phone, $queue, $reason, $callTime, $request, $tenantId);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function processMissedCallUnlocked($uniqueId, $phone, $queue = 'CSKH', $reason = 'ABANDON', $callTime = null, ?Request $request = null, ?int $tenantId = null)
     {
         if (empty($uniqueId) || empty($phone)) {
             return [
@@ -2546,7 +2689,9 @@ class CallTicketController extends Controller
 
         // 4. R2: Tự động Tạo Ticket Cuộc gọi nhỡ Độc lập (DEC-08). Không gửi group_id: Freshdesk của tenant tự gán nhóm L1 mặc định
         $subject = "1 cuộc gọi nhỡ từ {$phone}";
-        $description = "<p>Cuộc gọi nhỡ từ số <b>{$phone}</b> lúc {$callTime} (Hàng đợi: {$queue} - {$reason}).</p>";
+        // Mã cuộc gọi ghi trong mô tả: dùng để nhận ra Ticket đã tạo ở lần thử trước (N5), Agent cũng tra được cuộc gọi gốc
+        $description = "<p>Cuộc gọi nhỡ từ số <b>{$phone}</b> lúc {$callTime} (Hàng đợi: {$queue} - {$reason}).</p>"
+            .'<p>Mã cuộc gọi: '.htmlspecialchars($uniqueId, ENT_QUOTES).'</p>';
 
         $ticketPayload = [
             'subject' => $subject,
@@ -2585,12 +2730,22 @@ class CallTicketController extends Controller
                 "Authorization: {$authHeader}",
             ];
 
-            $res = $this->executeCurl($requestUrl, 'POST', json_encode($ticketPayload), $headers);
+            // Lần thử lại: lần trước có thể đã tạo Ticket nhưng không nhận được phản hồi (timeout); tìm trước khi tạo thêm (N5)
+            $createdEarlier = ($existing && empty($existing->ticket_id) && config('app.missed_call_guard', true))
+                ? $this->findTicketCreatedForCall($domain, $apiKey, $contactId, (string) ($ticketPayload['email'] ?? ''), $uniqueId, $callTimestamp)
+                : null;
+
+            if ($createdEarlier !== null) {
+                \Log::warning("[processMissedCallLogic] Cuộc {$uniqueId} đã có Ticket #{$createdEarlier} từ lần thử trước, không tạo thêm");
+                $res = ['code' => 200, 'data' => ['id' => $createdEarlier]];
+            } else {
+                $res = $this->executeCurl($requestUrl, 'POST', json_encode($ticketPayload), $headers);
+            }
             $newTicketId = ($res && isset($res['data']['id'])) ? $res['data']['id'] : null;
             if (! $newTicketId) {
                 \Log::warning('[handleMissedCall] Tạo vé Freshdesk thất bại: '.json_encode($res).' | Payload: '.json_encode($ticketPayload));
                 $failureDetail = self::describeFreshdeskFailure($res);
-            } else {
+            } elseif ($createdEarlier === null) {
                 \App\Services\Freshdesk\FreshdeskMirror::applyTicket($mergeTenantId, (array) $res['data']);
             }
         }
@@ -3762,10 +3917,11 @@ class CallTicketController extends Controller
                 fclose($fp);
                 \Log::error('[startConferenceCall] Đăng nhập AMI thất bại: '.trim($loginRes));
 
+                // Không trả 401: app coi 401 là token hết hạn, làm mới token rồi gửi lại cùng yêu cầu (T8)
                 return response()->json([
-                    'code' => 401,
+                    'code' => 503,
                     'message' => self::PBX_UNAVAILABLE,
-                ], 401);
+                ], 503);
             }
 
             // 2. Quét danh sách kênh thoại đang hoạt động bằng CoreShowChannels chuẩn

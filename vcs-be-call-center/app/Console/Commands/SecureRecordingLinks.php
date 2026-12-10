@@ -10,6 +10,7 @@ use App\Services\RecordingLinkSecret;
 use App\Services\RecordingStorage;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 use Throwable;
 
@@ -38,14 +39,26 @@ final class SecureRecordingLinks extends Command
     /** Nghỉ giữa các lệnh Freshdesk để không chiếm hạn mức của Agent (50 lệnh/phút cả tài khoản) */
     private const FRESHDESK_PAUSE_MS = 1300;
 
+    /** Cột lưu link cũ còn nằm trong Note cho tới khi Note được sửa (migration finding N8) */
+    private const PENDING_COLUMN = 'recording_note_old_url';
+
     private bool $apply = false;
 
+    private ?bool $pendingColumnExists = null;
+
+    /** @var array<int, int> Liên kết đã xử lý trong lần chạy này (không thử lại Note ngay trong cùng lần) */
+    private array $processedLinkIds = [];
+
     /** @var array<string, int> */
-    private array $stats = ['files' => 0, 'renamed' => 0, 'links' => 0, 'notes' => 0, 'notes_failed' => 0, 'unknown' => 0];
+    private array $stats = ['files' => 0, 'renamed' => 0, 'links' => 0, 'retried' => 0, 'notes' => 0, 'notes_failed' => 0, 'unknown' => 0];
 
     public function handle(): int
     {
         $this->apply = (bool) $this->option('apply');
+        // Mỗi lần chạy bắt đầu sạch (đối tượng lệnh có thể được dùng lại)
+        $this->stats = array_fill_keys(array_keys($this->stats), 0);
+        $this->processedLinkIds = [];
+        $this->pendingColumnExists = null;
         try {
             RecordingLinkSecret::current();
         } catch (RuntimeException $e) {
@@ -63,10 +76,14 @@ final class SecureRecordingLinks extends Command
             }
             $this->updateLinks($oldName, $newName);
         }
+        $this->retryPendingNotes();
 
-        $this->table(['File', 'Đã đổi tên', 'Link DB', 'Note đã sửa', 'Note lỗi', 'Bỏ qua (mã lạ)'], [[
-            $this->stats['files'], $this->stats['renamed'], $this->stats['links'], $this->stats['notes'], $this->stats['notes_failed'], $this->stats['unknown'],
+        $this->table(['File', 'Đã đổi tên', 'Link DB', 'Note thử lại', 'Note đã sửa', 'Note lỗi', 'Bỏ qua (mã lạ)'], [[
+            $this->stats['files'], $this->stats['renamed'], $this->stats['links'], $this->stats['retried'], $this->stats['notes'], $this->stats['notes_failed'], $this->stats['unknown'],
         ]]);
+        if ($this->stats['notes_failed'] > 0) {
+            $this->warn('Còn Note chưa sửa được: chạy lại lệnh này để thử lại (link cũ được lưu trong cột '.self::PENDING_COLUMN.').');
+        }
 
         return $this->stats['notes_failed'] > 0 ? self::FAILURE : self::SUCCESS;
     }
@@ -161,29 +178,88 @@ final class SecureRecordingLinks extends Command
     /** Sửa recording_url và Private Note của các liên kết đang trỏ tới file cũ (mọi tenant: lệnh quản trị) */
     private function updateLinks(string $oldName, string $newName): void
     {
-        $rows = DB::table('call_ticket_associations')->where('recording_url', 'like', '%/'.$oldName)->get();
-        foreach ($rows as $row) {
+        foreach ($this->linksOfFile($oldName) as $row) {
             $oldUrl = (string) $row->recording_url;
             $newUrl = substr($oldUrl, 0, -strlen($oldName)).$newName;
+            $hasNote = ! empty($row->freshdesk_note_id) && ! empty($row->ticket_id);
+            // Note còn giữ link đổi lần trước mà chưa sửa được: giữ link cũ nhất đó, vì đó mới là link đang nằm trong Note
+            $oldInNote = $this->hasPendingColumn() && ! empty($row->{self::PENDING_COLUMN}) ? (string) $row->{self::PENDING_COLUMN} : $oldUrl;
             $this->line("  Liên kết #{$row->id} (cuộc {$row->call_uniqueid}, Ticket #{$row->ticket_id})");
             if ($this->apply) {
-                DB::table('call_ticket_associations')->where('id', $row->id)->update(['recording_url' => $newUrl]);
+                $update = ['recording_url' => $newUrl];
+                if ($hasNote && $this->hasPendingColumn()) {
+                    // Ghi trước khi sửa Note: Note lỗi thì lần chạy sau vẫn biết phải sửa (N8)
+                    $update[self::PENDING_COLUMN] = $oldInNote;
+                }
+                DB::table('call_ticket_associations')->where('id', $row->id)->update($update);
             }
             $this->stats['links']++;
-            if (! empty($row->freshdesk_note_id) && ! empty($row->ticket_id)) {
-                $this->updateNote((int) ($row->tenant_id ?? 0), (string) $row->ticket_id, (string) $row->freshdesk_note_id, $oldUrl, $newUrl);
+            $this->processedLinkIds[] = (int) $row->id;
+            if ($hasNote) {
+                $this->fixNote($row, $oldInNote, $newUrl);
             }
         }
     }
 
-    private function updateNote(int $tenantId, string $ticketId, string $noteId, string $oldUrl, string $newUrl): void
+    /**
+     * Liên kết trỏ tới đúng file cũ này. Dấu % và _ trong tên file là ký tự thường, không phải ký tự đại diện của LIKE (N8).
+     *
+     * @return \Illuminate\Support\Collection<int, object>
+     */
+    private function linksOfFile(string $oldName)
+    {
+        $escaped = str_replace(['!', '%', '_'], ['!!', '!%', '!_'], '/'.$oldName);
+
+        return DB::table('call_ticket_associations')
+            ->whereRaw("recording_url LIKE ? ESCAPE '!'", ['%'.$escaped])
+            ->get()
+            ->filter(static fn (object $row): bool => str_ends_with((string) $row->recording_url, '/'.$oldName))
+            ->values();
+    }
+
+    /**
+     * Thử lại các Note chưa sửa được ở lần chạy trước (độc lập với việc đổi tên file): liên kết có link cũ còn lưu trong CSDL.
+     */
+    private function retryPendingNotes(): void
+    {
+        if (! $this->hasPendingColumn()) {
+            return;
+        }
+        $rows = DB::table('call_ticket_associations')
+            ->whereNotNull(self::PENDING_COLUMN)
+            ->where(self::PENDING_COLUMN, '<>', '')
+            ->whereNotIn('id', $this->processedLinkIds)
+            ->get();
+        foreach ($rows as $row) {
+            $this->line("Thử lại Note: liên kết #{$row->id} (cuộc {$row->call_uniqueid}, Ticket #{$row->ticket_id})");
+            $this->stats['retried']++;
+            $this->fixNote($row, (string) $row->{self::PENDING_COLUMN}, (string) $row->recording_url);
+        }
+    }
+
+    /** Sửa Note của một liên kết; xong (hoặc Note không còn link cũ) thì xóa dấu "chưa sửa Note" */
+    private function fixNote(object $row, string $oldUrl, string $newUrl): void
+    {
+        $done = $this->updateNote((int) ($row->tenant_id ?? 0), (string) $row->ticket_id, (string) $row->freshdesk_note_id, $oldUrl, $newUrl);
+        if ($done && $this->apply && $this->hasPendingColumn()) {
+            DB::table('call_ticket_associations')->where('id', $row->id)->update([self::PENDING_COLUMN => null]);
+        }
+    }
+
+    private function hasPendingColumn(): bool
+    {
+        return $this->pendingColumnExists ??= Schema::hasColumn('call_ticket_associations', self::PENDING_COLUMN);
+    }
+
+    /** true = Note đã đúng (đã sửa, hoặc không còn link cũ); false = chưa sửa được, phải thử lại lần sau */
+    private function updateNote(int $tenantId, string $ticketId, string $noteId, string $oldUrl, string $newUrl): bool
     {
         $api = FreshdeskApi::forTenant($tenantId);
         if ($api === null) {
             $this->warn("    Note {$noteId}: tenant {$tenantId} chưa cấu hình Freshdesk, bỏ qua");
             $this->stats['notes_failed']++;
 
-            return;
+            return false;
         }
         try {
             $note = $this->findNote($api, $ticketId, $noteId);
@@ -191,13 +267,13 @@ final class SecureRecordingLinks extends Command
                 $this->warn("    Note {$noteId}: không thấy trong Ticket #{$ticketId}");
                 $this->stats['notes_failed']++;
 
-                return;
+                return false;
             }
             $body = (string) ($note['body'] ?? '');
             if (! str_contains($body, $oldUrl)) {
                 $this->line("    Note {$noteId}: không chứa link cũ, bỏ qua");
 
-                return;
+                return true;
             }
             $this->line("    Note {$noteId}: ".($this->apply ? 'sửa link' : 'sẽ sửa link'));
             if ($this->apply) {
@@ -205,9 +281,13 @@ final class SecureRecordingLinks extends Command
                 $api->put("/api/v2/conversations/{$noteId}", ['body' => str_replace($oldUrl, $newUrl, $body)]);
             }
             $this->stats['notes']++;
+
+            return true;
         } catch (Throwable $e) {
             $this->error("    Note {$noteId}: ".$e->getMessage());
             $this->stats['notes_failed']++;
+
+            return false;
         }
     }
 

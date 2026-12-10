@@ -25,7 +25,10 @@ final class FreshdeskApi
 
     private const HTTP_TIMEOUT_SECONDS = 15;
 
-    private const DEFAULT_RETRY_AFTER_SECONDS = 60;
+    public const DEFAULT_RETRY_AFTER_SECONDS = 60;
+
+    /** Trần thời gian chờ ghi nhận (Retry-After bất thường quá lớn không được chặn Freshdesk lâu) */
+    private const MAX_RETRY_AFTER_SECONDS = 600;
 
     private const REMAINING_TTL_SECONDS = 60;
 
@@ -104,11 +107,32 @@ final class FreshdeskApi
         return "fd:{$name}:".$this->domain();
     }
 
+    private static function rateLimitKey(string $domain): string
+    {
+        return 'fd:rate-limited-until:'.strtolower($domain);
+    }
+
+    /**
+     * Số giây còn phải chờ trước khi gọi lại domain này (0 = gọi được). Dùng chung cho mọi đường gọi Freshdesk
+     * (FreshdeskApi và các lệnh cURL trong CallTicketController), để một lần 429 làm tất cả cùng dừng.
+     */
+    public static function rateLimitedFor(string $domain): int
+    {
+        return max(0, (int) Cache::get(self::rateLimitKey($domain), 0) - time());
+    }
+
+    /** Ghi nhận Freshdesk trả 429: mọi lệnh tới domain này chờ hết $seconds giây */
+    public static function markRateLimited(string $domain, int $seconds): void
+    {
+        $seconds = max(1, min($seconds, self::MAX_RETRY_AFTER_SECONDS));
+        Cache::put(self::rateLimitKey($domain), time() + $seconds, $seconds);
+    }
+
     private function ensureNotRateLimited(): void
     {
-        $until = (int) Cache::get($this->cacheKey('rate-limited-until'), 0);
-        if ($until > time()) {
-            throw new FreshdeskRateLimited($until - time());
+        $wait = self::rateLimitedFor($this->domain);
+        if ($wait > 0) {
+            throw new FreshdeskRateLimited($wait);
         }
     }
 
@@ -135,7 +159,7 @@ final class FreshdeskApi
 
         if ($response->status() === 429) {
             $wait = (int) $response->header('Retry-After') ?: self::DEFAULT_RETRY_AFTER_SECONDS;
-            Cache::put($this->cacheKey('rate-limited-until'), time() + $wait, $wait);
+            self::markRateLimited($this->domain, $wait);
             Log::warning("[FreshdeskApi] Freshdesk 429 ({$path}), tạm dừng gọi {$wait}s cho {$this->domain}");
             throw new FreshdeskRateLimited($wait);
         }

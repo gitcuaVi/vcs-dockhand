@@ -21,6 +21,12 @@ final class FakeFreshdeskCallTicketController extends CallTicketController
     /** true: Freshdesk từ chối tạo Ticket */
     public bool $failTicketCreate = false;
 
+    /** @var array<int, array<string, mixed>> Ticket Freshdesk trả về khi liệt kê Ticket của người yêu cầu */
+    public array $listedTickets = [];
+
+    /** Hành động chạy ngay trước khi "tạo Ticket" (giả lập tiến trình khác chen vào) */
+    public ?\Closure $beforeTicketCreate = null;
+
     private int $nextTicketId = 9001;
 
     protected function executeCurl($url, $method, $data, $headers)
@@ -33,7 +39,13 @@ final class FakeFreshdeskCallTicketController extends CallTicketController
         if ($method === 'POST' && str_ends_with((string) $url, '/contacts')) {
             return ['code' => 201, 'data' => ['id' => 4242, 'name' => 'Khach', 'phone' => '0901234567']];
         }
+        if ($method === 'GET' && str_contains((string) $url, '/tickets?')) {
+            return ['code' => 200, 'data' => $this->listedTickets];
+        }
         if ($method === 'POST' && str_ends_with((string) $url, '/tickets')) {
+            if ($this->beforeTicketCreate !== null) {
+                ($this->beforeTicketCreate)();
+            }
             if ($this->failTicketCreate) {
                 return ['code' => 500, 'data' => ['description' => 'loi gia lap']];
             }

@@ -329,13 +329,23 @@ class CallReportService
             return trim((string) ($row->linkedid ?: $row->uniqueid));
         };
 
+        // Chỉ hỏi các mã cuộc gọi có trong kết quả, chia đợt: không nạp toàn bộ dòng cdr của cả tổng đài trong 6 giờ trước kỳ (N10)
         $startedBefore = [];
-        $earlier = DB::connection('asteriskcdrdb')->table('cdr')
-            ->where('calldate', '>=', date('Y-m-d H:i:s', $startTs - self::CALL_EDGE_SPAN_SECONDS))
-            ->where('calldate', '<', date('Y-m-d H:i:s', $startTs))
-            ->get(['linkedid', 'uniqueid']);
-        foreach ($earlier as $row) {
-            $startedBefore[$lidOf($row)] = true;
+        $windowLids = [];
+        foreach ($rows as $row) {
+            $windowLids[$lidOf($row)] = true;
+        }
+        foreach (array_chunk(array_keys($windowLids), self::QUERY_CHUNK) as $chunk) {
+            $earlier = DB::connection('asteriskcdrdb')->table('cdr')
+                ->where('calldate', '>=', date('Y-m-d H:i:s', $startTs - self::CALL_EDGE_SPAN_SECONDS))
+                ->where('calldate', '<', date('Y-m-d H:i:s', $startTs))
+                ->where(function ($q) use ($chunk) {
+                    $q->whereIn('linkedid', $chunk)->orWhereIn('uniqueid', $chunk);
+                })
+                ->get(['linkedid', 'uniqueid']);
+            foreach ($earlier as $row) {
+                $startedBefore[$lidOf($row)] = true;
+            }
         }
         $kept = $rows->reject(function ($row) use ($startedBefore, $lidOf) {
             return isset($startedBefore[$lidOf($row)]);

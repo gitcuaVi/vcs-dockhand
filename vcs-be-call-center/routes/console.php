@@ -9,8 +9,9 @@ use Illuminate\Support\Facades\Schedule;
 | Chuyển nguyên từ app/Console/Kernel.php của mibe (trừ lệnh ACBS của Mitek, vẫn chạy ở mibe).
 */
 
-// Tự động quét và đồng bộ Ticket cuộc gọi nhỡ Inbound lên Freshdesk mỗi phút
-Schedule::command('calls:sync-missed-tickets --minutes=10')->everyMinute();
+// Tự động quét và đồng bộ Ticket cuộc gọi nhỡ Inbound lên Freshdesk mỗi phút.
+// Không chạy chồng (N5): lượt trước chậm (Freshdesk timeout) thì lượt sau bỏ qua, khóa tự hết hạn sau 10 phút nếu lượt trước chết.
+Schedule::command('calls:sync-missed-tickets --minutes=10')->everyMinute()->withoutOverlapping(10);
 
 // Báo cáo #6: cập nhật trường hợp cuộc gọi nhỡ và lịch sử liên hệ (bảng callback_cases)
 // Không dùng withoutOverlapping; lệnh tự khóa theo tenant bằng GET_LOCK của MariaDB

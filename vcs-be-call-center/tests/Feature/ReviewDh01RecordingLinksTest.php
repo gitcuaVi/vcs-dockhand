@@ -9,7 +9,9 @@ use App\Services\RecordingLinkSecret;
 use App\Services\RecordingStorage;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Request as HttpRequest;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -52,7 +54,7 @@ final class ReviewDh01RecordingLinksTest extends TestCase
             $t->id();
             $t->unsignedBigInteger('tenant_id')->default(1);
             $t->string('call_uniqueid', 64)->unique();
-            foreach (['ticket_id', 'customer_phone', 'status', 'recording_url', 'freshdesk_note_id'] as $c) {
+            foreach (['ticket_id', 'customer_phone', 'status', 'recording_url', 'freshdesk_note_id', 'recording_note_old_url'] as $c) {
                 $t->string($c)->nullable();
             }
             $t->timestamps();
@@ -266,6 +268,129 @@ final class ReviewDh01RecordingLinksTest extends TestCase
 
         Http::assertNotSent(fn (HttpRequest $r): bool => $r->method() === 'PUT');
         $this->assertCount(1, glob($this->recordingsDir().'/*.ogg'));
+    }
+
+    // ---------- N8: Note lỗi được thử lại; tên file có _ / % ----------
+
+    /** Freshdesk liệt kê Note bình thường nhưng từ chối sửa (HTTP 500) */
+    private function fakeFreshdeskRefusingEdit(string $ticketId, string $noteId, string $oldUrl): void
+    {
+        Http::swap(new HttpFactory);
+        Http::fake([
+            self::DOMAIN."/api/v2/tickets/{$ticketId}/conversations*" => Http::response([
+                ['id' => (int) $noteId, 'body' => "<div>Ghi âm: <a href=\"{$oldUrl}\">{$oldUrl}</a></div>"],
+            ]),
+            self::DOMAIN."/api/v2/conversations/{$noteId}" => Http::response(['description' => 'loi'], 500),
+        ]);
+    }
+
+    #[Test]
+    public function a_note_that_failed_is_remembered_and_fixed_by_the_next_run(): void
+    {
+        $old = $this->seedOldRecording('1795000020.1', '600', '90');
+        $oldUrl = self::APP_URL.'/uploads/recordings/'.$old;
+        $newUrl = self::APP_URL.'/uploads/recordings/'.(new RecordingConverter)->oggFilename('1795000020.1');
+        $this->fakeFreshdeskRefusingEdit('600', '90', $oldUrl);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertFailed();
+
+        $row = DB::table('call_ticket_associations')->first();
+        $this->assertSame($newUrl, $row->recording_url, 'File và link CSDL đã đổi');
+        $this->assertSame($oldUrl, $row->recording_note_old_url, 'Nhớ link cũ còn nằm trong Note');
+
+        // Lần chạy sau: file đã đổi tên nên không còn file nào cần đổi, nhưng Note vẫn được thử lại
+        Cache::flush();
+        Http::swap(new HttpFactory);
+        $this->fakeFreshdeskNote('600', '90', $oldUrl);
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        Http::assertSent(fn (HttpRequest $r): bool => $r->method() === 'PUT'
+            && str_ends_with($r->url(), '/api/v2/conversations/90')
+            && str_contains((string) $r['body'], $newUrl)
+            && ! str_contains((string) $r['body'], $oldUrl));
+        $this->assertNull(DB::table('call_ticket_associations')->value('recording_note_old_url'));
+    }
+
+    #[Test]
+    public function a_note_fixed_on_the_first_run_leaves_no_pending_mark(): void
+    {
+        $old = $this->seedOldRecording('1795000021.1', '601', '91');
+        $this->fakeFreshdeskNote('601', '91', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        $this->assertNull(DB::table('call_ticket_associations')->value('recording_note_old_url'));
+    }
+
+    #[Test]
+    public function the_retry_does_not_touch_notes_that_are_already_done(): void
+    {
+        $old = $this->seedOldRecording('1795000022.1', '602', '92');
+        $this->fakeFreshdeskNote('602', '92', self::APP_URL.'/uploads/recordings/'.$old);
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        Http::swap(new HttpFactory);
+        Http::fake();
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        Http::assertNothingSent();
+    }
+
+    #[Test]
+    public function a_failed_note_is_not_retried_twice_in_the_same_run(): void
+    {
+        $old = $this->seedOldRecording('1795000023.1', '603', '93');
+        $this->fakeFreshdeskRefusingEdit('603', '93', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertFailed();
+
+        Http::assertSentCount(2); // 1 lần liệt kê Note + 1 lần sửa; không thử lại ngay trong cùng lần
+    }
+
+    #[Test]
+    public function dry_run_lists_pending_notes_without_changing_them(): void
+    {
+        $old = $this->seedOldRecording('1795000024.1', '604', '94');
+        $oldUrl = self::APP_URL.'/uploads/recordings/'.$old;
+        $this->fakeFreshdeskRefusingEdit('604', '94', $oldUrl);
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertFailed();
+        Cache::flush();
+        Http::swap(new HttpFactory);
+        $this->fakeFreshdeskNote('604', '94', $oldUrl);
+
+        $this->artisan('cti:recordings-secure-links')->assertSuccessful();
+
+        Http::assertNotSent(fn (HttpRequest $r): bool => $r->method() === 'PUT');
+        $this->assertSame($oldUrl, DB::table('call_ticket_associations')->value('recording_note_old_url'), 'Chạy thử không xóa dấu');
+    }
+
+    #[Test]
+    public function the_command_still_works_before_the_migration_adds_the_column(): void
+    {
+        Schema::table('call_ticket_associations', fn (Blueprint $t) => $t->dropColumn('recording_note_old_url'));
+        $old = $this->seedOldRecording('1795000025.1', '605', '95');
+        $this->fakeFreshdeskNote('605', '95', self::APP_URL.'/uploads/recordings/'.$old);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        Http::assertSent(fn (HttpRequest $r): bool => $r->method() === 'PUT');
+    }
+
+    #[Test]
+    public function underscore_in_a_file_name_does_not_match_other_files(): void
+    {
+        // "_" là ký tự đại diện của LIKE: recording-callA_1.ogg không được khớp liên kết của recording-callAx1.ogg
+        $first = $this->seedOldRecording('callA_1', '610', '100');
+        $second = $this->seedOldRecording('callAx1', '611', '101');
+        $this->fakeFreshdeskNote('610', '100', self::APP_URL.'/uploads/recordings/'.$first);
+        $this->fakeFreshdeskNote('611', '101', self::APP_URL.'/uploads/recordings/'.$second);
+
+        $this->artisan('cti:recordings-secure-links', ['--apply' => true])->assertSuccessful();
+
+        $firstNew = (new RecordingConverter)->oggFilename('callA_1');
+        $secondNew = (new RecordingConverter)->oggFilename('callAx1');
+        $this->assertSame(self::APP_URL.'/uploads/recordings/'.$firstNew, DB::table('call_ticket_associations')->where('call_uniqueid', 'callA_1')->value('recording_url'));
+        $this->assertSame(self::APP_URL.'/uploads/recordings/'.$secondNew, DB::table('call_ticket_associations')->where('call_uniqueid', 'callAx1')->value('recording_url'));
     }
 
     #[Test]

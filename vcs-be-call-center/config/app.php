@@ -83,6 +83,10 @@ return [
     // đúng tenant; false (rào chặn khẩn) = không tự tạo Ticket khi có từ 2 tenant, chỉ cảnh báo. Có đúng 1 tenant thì không ảnh hưởng.
     'missed_call_multi_tenant' => filter_var(env('CTI_MISSED_CALL_MULTI_TENANT', true), FILTER_VALIDATE_BOOLEAN),
 
+    // Cuộc nhỡ (finding N5): true = mỗi cuộc chỉ một tiến trình xử lý cùng lúc (khóa theo call_uniqueid) và khi thử lại
+    // tìm Ticket đã tạo ở lần trước trước khi tạo mới; false = quay về cách chạy cũ (không khóa, không tìm lại).
+    'missed_call_guard' => filter_var(env('CTI_MISSED_CALL_GUARD', true), FILTER_VALIDATE_BOOLEAN),
+
     /*
     |--------------------------------------------------------------------------
     | Application Locale Configuration
