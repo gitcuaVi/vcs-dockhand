@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\PbxAdmin;
 
 use App\Models\ServerConfig;
+use App\Services\MissedCallTenantResolver;
 use App\Services\MitekNative\SharedTables;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -60,6 +61,7 @@ final class TenantConfigService
 
         $data = [
             'general' => [
+                'tenant_id' => $tenantId,
                 'group_name' => (string) ($group->groupName ?? ''),
                 'fixed_number' => array_values(array_map('strval', self::jsonArray($hotline->fixed_number ?? null))),
                 'voice_mail_context' => (string) ($group->voice_mail_context ?? ''),
@@ -84,8 +86,8 @@ final class TenantConfigService
                 'events' => array_values(array_intersect(self::CALL_EVENTS, (array) ($webhookInfo['call'] ?? []))),
                 'known_events' => self::CALL_EVENTS,
             ],
-            'connectors' => $this->connectors((string) ($group->connector_server ?? '')),
-            'pbx' => $this->pbxCatalog(),
+            'connectors' => $this->connectors($tenantId, (string) ($group->connector_server ?? '')),
+            'pbx' => $this->pbxCatalog($tenantId),
         ];
         $data['missing'] = $this->missing($data, (string) ($hotline->extensions ?? ''));
 
@@ -102,7 +104,8 @@ final class TenantConfigService
         if ($locked) {
             $input['recording_url'] = ''; // finding N1: máy chủ ghi âm do người vận hành đặt (RECORDING_URL), bỏ giá trị client gửi
         }
-        [$v, $errors] = TenantInputRules::general($input, $this->connectors(''));
+        $currentConnector = (string) SharedTables::table('groups')->where('id', $tenantId)->value('connector_server');
+        [$v, $errors] = TenantInputRules::general($input, $this->connectors($tenantId, $currentConnector));
         if ($v['groupName'] !== '' && SharedTables::table('groups')->where('groupName', $v['groupName'])->where('id', '<>', $tenantId)->exists()) {
             $errors[] = 'Tên tenant đã tồn tại.';
         }
@@ -177,7 +180,7 @@ final class TenantConfigService
      */
     public function saveWebhook(int $tenantId, array $input, string $actor): array
     {
-        [$wh, $errors] = TenantInputRules::webhook($input, self::CALL_EVENTS);
+        [$wh, $errors] = TenantInputRules::webhook($input, self::CALL_EVENTS, (array) config('cti_auth.webhook_hosts', []), (bool) config('cti_auth.webhook_strict', true));
         if ($errors !== []) {
             return $errors;
         }
@@ -308,11 +311,21 @@ final class TenantConfigService
     }
 
     /**
-     * Connector server hợp lệ: kết nối voice_server_* trong config/database.php, server_configs của Mitek, giá trị đang dùng.
+     * Connector server Admin của tenant được chọn (finding N2): do người vận hành cấp trong CTI_TENANT_CONNECTORS, cộng giá trị đang dùng.
      *
      * @return array<int, string>
      */
-    private function connectors(string $current): array
+    private function connectors(int $tenantId, string $current): array
+    {
+        return TenantConnectorPolicy::allowedFor($tenantId, $this->knownConnectors(), $current);
+    }
+
+    /**
+     * Connector có thật: kết nối voice_server_* trong config/database.php và server_configs của Mitek.
+     *
+     * @return array<int, string>
+     */
+    private function knownConnectors(): array
     {
         $names = array_values(array_filter(array_keys((array) config('database.connections')), static fn (string $n): bool => str_starts_with($n, 'voice_server')));
         try {
@@ -320,19 +333,33 @@ final class TenantConfigService
         } catch (Throwable) {
             // server_configs không có ở DB mới thì chỉ dùng kết nối trong config
         }
-        if ($current !== '') {
-            $names[] = $current;
-        }
 
         return array_values(array_unique($names));
     }
 
     /**
-     * Danh mục từ tổng đài FreePBX: số gọi vào, số gọi ra, context gọi ra (chỉ đọc).
+     * Số đang thuộc các tenant khác (số gọi vào cố định và hotline).
+     *
+     * @return array<int, string>
+     */
+    private function numbersOfOtherTenants(int $tenantId): array
+    {
+        $rows = SharedTables::table('group_hotline')->where('groupId', '<>', $tenantId)->where('status', 'publish')->get(['fixed_number', 'hotline_number']);
+        $numbers = [];
+        foreach ($rows as $row) {
+            $numbers = [...$numbers, ...MissedCallTenantResolver::numbersFromColumn($row->fixed_number), ...MissedCallTenantResolver::numbersFromColumn($row->hotline_number)];
+        }
+
+        return array_values(array_unique($numbers));
+    }
+
+    /**
+     * Danh mục từ tổng đài FreePBX: số gọi vào, số gọi ra (chỉ đọc). Finding N6: không trả số đang thuộc tenant khác
+     * (số của tenant mình và số chưa thuộc tenant nào vẫn hiện để Admin gán). CTI_PBX_CATALOG_ALL=true quay về trả toàn bộ.
      *
      * @return array{incoming: array<int, array{did: string, description: string}>, outbound: array<int, string>, error: string}
      */
-    private function pbxCatalog(): array
+    private function pbxCatalog(int $tenantId): array
     {
         $catalog = ['incoming' => [], 'outbound' => [], 'error' => ''];
         try {
@@ -340,6 +367,11 @@ final class TenantConfigService
             $catalog['incoming'] = $pbx->table('incoming')->where('extension', '<>', '')->orderBy('extension')->get(['extension', 'description'])
                 ->map(static fn (object $r): array => ['did' => (string) $r->extension, 'description' => (string) $r->description])->all();
             $catalog['outbound'] = $pbx->table('outbound_routes')->where('outcid', '<>', '')->pluck('outcid')->map(static fn ($v): string => (string) $v)->unique()->values()->all();
+            if (! config('cti_auth.pbx_catalog_all')) {
+                $taken = $this->numbersOfOtherTenants($tenantId);
+                $catalog['incoming'] = array_values(array_filter($catalog['incoming'], static fn (array $row): bool => ! in_array($row['did'], $taken, true)));
+                $catalog['outbound'] = array_values(array_filter($catalog['outbound'], static fn (string $number): bool => ! in_array($number, $taken, true)));
+            }
         } catch (Throwable $e) {
             Log::warning('[TenantConfig] Không đọc được danh mục tổng đài: '.$e->getMessage());
             $catalog['error'] = 'Không đọc được dữ liệu tổng đài.';

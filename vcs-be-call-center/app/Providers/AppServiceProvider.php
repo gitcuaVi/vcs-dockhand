@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers;
 
 use App\Services\Mibe\MictiClient;
+use App\Services\PbxAdmin\TenantConnectorPolicy;
 use App\Services\RecordingLinkSecret;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
@@ -19,6 +20,18 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->warnIfRecordingLinkSecretMissing();
+        $this->warnIfTenantConnectorsMalformed();
+    }
+
+    /** CTI_TENANT_CONNECTORS sai cú pháp thì ghi log ngay lúc khởi động (mục sai bị bỏ qua, tenant đó chỉ có connector đang dùng) */
+    private function warnIfTenantConnectorsMalformed(): void
+    {
+        if ($this->app->runningUnitTests()) {
+            return;
+        }
+        foreach (TenantConnectorPolicy::configurationErrors() as $entry) {
+            Log::error("[TenantConnectorPolicy] CTI_TENANT_CONNECTORS sai cú pháp ở mục '{$entry}' (đúng: <mã tenant>=<connector>[|<connector>]), mục này bị bỏ qua");
+        }
     }
 
     /** Thiếu khoá link ghi âm thì ghi nhận ngay lúc khởi động (docker logs), không đợi tới cuộc gọi đầu tiên */

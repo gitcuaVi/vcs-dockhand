@@ -94,6 +94,14 @@ services:
       CTI_RECORDING_HOSTS: ${CTI_RECORDING_HOSTS:-}
       # Rào chặn khẩn (finding N1): true = host recording_url do Admin tenant nhập cũng được phép tải ghi âm (hành vi cũ)
       CTI_RECORDING_TENANT_HOST: ${CTI_RECORDING_TENANT_HOST:-false}
+      # Finding N2: connector (tổng đài) mỗi tenant được chọn, dạng 1=voice_server_1,2=voice_server_2|voice_server_3. Để trống = chỉ connector đang dùng
+      CTI_TENANT_CONNECTORS: ${CTI_TENANT_CONNECTORS:-}
+      # Rào chặn khẩn: true = Admin tenant chọn được mọi connector (N2) / màn Tenant trả toàn bộ danh mục số của tổng đài (N6), như trước
+      CTI_CONNECTOR_TENANT_EDIT: ${CTI_CONNECTOR_TENANT_EDIT:-false}
+      CTI_PBX_CATALOG_ALL: ${CTI_PBX_CATALOG_ALL:-false}
+      # Finding N2: URL webhook micti phải là https và không trỏ vào địa chỉ nội bộ; CTI_WEBHOOK_HOSTS = host tin cậy được miễn; STRICT=false = rào chặn khẩn
+      CTI_WEBHOOK_HOSTS: ${CTI_WEBHOOK_HOSTS:-}
+      CTI_WEBHOOK_STRICT: ${CTI_WEBHOOK_STRICT:-true}
       # Máy chủ file ghi âm của tổng đài (cổng RECORDING_PORT), nơi cti-backend tải WAV về để chuyển sang OGG
       RECORDING_URL: ${RECORDING_URL:-}
       # Khoá tạo mã kiểm tra trong link ghi âm (bắt buộc, tối thiểu 16 ký tự; đổi khoá: xem RECORDING_LINK_SECRET_PREVIOUS)

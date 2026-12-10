@@ -170,11 +170,11 @@ final class TenantAdminTest extends TestCase
     #[Test]
     public function saves_webhook_and_reloads_micti(): void
     {
-        $this->putJson('/api/v1/cti-admin/tenant/webhook', ['url' => 'http://127.0.0.1:3001/call', 'events' => ['ringing_in', 'hangup_in']], $this->headers())
-            ->assertOk()->assertJsonPath('data.webhook.url', 'http://127.0.0.1:3001/call')->assertJsonPath('data.webhook.events', ['ringing_in', 'hangup_in']);
+        $this->putJson('/api/v1/cti-admin/tenant/webhook', ['url' => 'https://hook.example.test/call', 'events' => ['ringing_in', 'hangup_in']], $this->headers())
+            ->assertOk()->assertJsonPath('data.webhook.url', 'https://hook.example.test/call')->assertJsonPath('data.webhook.events', ['ringing_in', 'hangup_in']);
 
         $group = DB::table('groups')->where('id', 1)->first();
-        $this->assertSame(['callcenter' => 'http://127.0.0.1:3001/call'], json_decode($group->webhook_url, true));
+        $this->assertSame(['callcenter' => 'https://hook.example.test/call'], json_decode($group->webhook_url, true));
         $this->assertSame(['ringing_in', 'hangup_in'], json_decode($group->webhook_info, true)['call']);
         $this->assertSame(['created'], json_decode($group->webhook_info, true)['customer']);
         Http::assertSent(fn (ClientRequest $r): bool => $r->url() === 'http://micti.test:3002/restartWebhook?secret=tenant-secret-1');

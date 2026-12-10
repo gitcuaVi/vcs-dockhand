@@ -40,6 +40,21 @@ return [
     // recording_url do Admin tenant nhập cũng được phép tải.
     'recording_tenant_host' => filter_var(env('CTI_RECORDING_TENANT_HOST', false), FILTER_VALIDATE_BOOLEAN),
 
+    // Finding N2: connector server (tổng đài) mỗi tenant được chọn, dạng "<mã tenant>=<connector>[|<connector>...],<mã tenant>=..."
+    // Tenant chưa khai báo chỉ có connector đang dùng. true ở CTI_CONNECTOR_TENANT_EDIT (rào chặn khẩn) = quay về danh sách đầy đủ.
+    'tenant_connectors' => (string) env('CTI_TENANT_CONNECTORS', ''),
+    'connector_tenant_edit' => filter_var(env('CTI_CONNECTOR_TENANT_EDIT', false), FILTER_VALIDATE_BOOLEAN),
+
+    // Finding N2: URL webhook micti Admin tenant nhập phải là https và không trỏ vào địa chỉ nội bộ. CTI_WEBHOOK_HOSTS (phân tách bằng dấu phẩy)
+    // là host người vận hành tin cậy, được miễn kiểm tra (ví dụ webhook cố ý trỏ vào máy nội bộ). CTI_WEBHOOK_STRICT=false = rào chặn khẩn,
+    // chỉ kiểm http / https như trước.
+    'webhook_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('CTI_WEBHOOK_HOSTS', ''))))),
+    'webhook_strict' => filter_var(env('CTI_WEBHOOK_STRICT', true), FILTER_VALIDATE_BOOLEAN),
+
+    // Finding N6: màn Tenant chỉ trả số gọi vào / ra của tenant và số chưa thuộc tenant nào, không trả số của tenant khác.
+    // true (rào chặn khẩn) = trả toàn bộ danh mục tổng đài như trước.
+    'pbx_catalog_all' => filter_var(env('CTI_PBX_CATALOG_ALL', false), FILTER_VALIDATE_BOOLEAN),
+
     // Email Freshdesk luôn là Admin CTI (khởi tạo môi trường mới, cứu khi mất hết Admin), phân tách bằng dấu phẩy
     'bootstrap_admin_emails' => array_values(array_filter(array_map(
         static fn (string $email): string => mb_strtolower(trim($email)),

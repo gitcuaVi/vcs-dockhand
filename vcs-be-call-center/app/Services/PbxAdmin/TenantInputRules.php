@@ -121,15 +121,19 @@ final class TenantInputRules
     /**
      * @param  array<string, mixed>  $in
      * @param  array<int, string>  $knownEvents
+     * @param  array<int, string>  $trustedHosts  host người vận hành cho phép (CTI_WEBHOOK_HOSTS), được miễn kiểm tra https và địa chỉ nội bộ
+     * @param  bool  $strict  false (CTI_WEBHOOK_STRICT=false, rào chặn khẩn) = chỉ kiểm http / https như trước
      * @return array{0: array{url: string, events: array<int, string>}, 1: array<int, string>}
      */
-    public static function webhook(array $in, array $knownEvents): array
+    public static function webhook(array $in, array $knownEvents, array $trustedHosts = [], bool $strict = true): array
     {
         $url = trim((string) ($in['url'] ?? ''));
         $events = is_array($in['events'] ?? null) ? array_values(array_unique(array_map('strval', $in['events']))) : [];
         $errors = [];
         if ($url !== '' && ! self::isHttpUrl($url)) {
             $errors[] = 'URL webhook phải là http / https.';
+        } elseif ($url !== '' && $strict && ($urlError = self::webhookUrlError($url, $trustedHosts)) !== null) {
+            $errors[] = $urlError;
         }
         if ($unknown = array_diff($events, $knownEvents)) {
             $errors[] = 'Sự kiện không hợp lệ: '.implode(', ', $unknown).'.';
@@ -144,6 +148,45 @@ final class TenantInputRules
     public static function isHttpUrl(string $url): bool
     {
         return filter_var($url, FILTER_VALIDATE_URL) !== false && preg_match('#^https?://#i', $url) === 1;
+    }
+
+    /**
+     * Finding N2: micti gọi URL webhook từ trong mạng nội bộ, nên URL do Admin tenant nhập không được trỏ vào máy nội bộ (SSRF).
+     * Phải là https, tên miền hoặc địa chỉ IP công cộng; không chứa tài khoản (user@host), không localhost / tên máy nội bộ (không có dấu chấm,
+     * đuôi .local / .internal), không IP loopback / mạng riêng / link-local, không dạng IP viết lạ (số thập phân, hệ 16). Host trong
+     * $trustedHosts do người vận hành đặt thì được miễn. Chưa phân giải DNS: tên miền công cộng trỏ về IP nội bộ vẫn lọt.
+     *
+     * @param  array<int, string>  $trustedHosts
+     * @return string|null thông báo lỗi, null nếu hợp lệ
+     */
+    public static function webhookUrlError(string $url, array $trustedHosts = []): ?string
+    {
+        $parts = parse_url($url);
+        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
+        if ($host === '' || isset($parts['user']) || isset($parts['pass'])) {
+            return 'URL webhook không hợp lệ (không dùng tài khoản trong URL).';
+        }
+        if (in_array($host, array_map('strtolower', $trustedHosts), true)) {
+            return null;
+        }
+        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'https') {
+            return 'URL webhook phải dùng https.';
+        }
+
+        return self::isPublicHost($host) ? null : 'URL webhook không được trỏ tới địa chỉ nội bộ.';
+    }
+
+    private static function isPublicHost(string $host): bool
+    {
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+        $internalSuffix = preg_match('/\.(local|localhost|internal|lan|home|localdomain|intranet)$/', $host) === 1;
+        $isName = preg_match('/^[a-z0-9-]+(\.[a-z0-9-]+)+$/', $host) === 1;
+        // Nhãn cuối phải có chữ cái: loại 2130706433, 0x7f.1, 0177.0.0.1... (cách viết lạ của IP)
+        $lastLabel = $isName ? substr($host, (int) strrpos($host, '.') + 1) : '';
+
+        return $isName && ! $internalSuffix && preg_match('/[a-z]/', $lastLabel) === 1;
     }
 
     /**
