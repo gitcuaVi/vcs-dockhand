@@ -12,6 +12,12 @@ use Illuminate\Support\Facades\DB;
 
 class SyncMissedCallTickets extends Command
 {
+    /** Hàng đợi ghi trên Ticket khi không tìm thấy chặng Queue của cuộc gọi */
+    private const DEFAULT_QUEUE = 'CSKH';
+
+    /** Số cuộc gọi tối đa mỗi truy vấn CDR (whereIn) */
+    private const QUERY_CHUNK = 500;
+
     /**
      * Tên lệnh Artisan:
      * php artisan calls:sync-missed-tickets {--minutes=30}
@@ -163,12 +169,15 @@ class SyncMissedCallTickets extends Command
             ->orderBy('created_at')
             ->get();
 
+        // Một lượt truy vấn cho cả danh sách thay vì mỗi cuộc một truy vấn vào CDR
+        $queues = $this->queuesOfCalls($failed->pluck('call_uniqueid')->map(static fn ($id): string => (string) $id)->all());
+
         $due = [];
         foreach ($failed as $assoc) {
             $call = [
                 'call_uniqueid' => (string) $assoc->call_uniqueid,
                 'customer_phone' => (string) $assoc->customer_phone,
-                'queue' => $this->queueOfCall((string) $assoc->call_uniqueid),
+                'queue' => $queues[(string) $assoc->call_uniqueid] ?? self::DEFAULT_QUEUE,
                 'missed_reason' => (string) ($assoc->missed_reason ?: 'NO ANSWER'),
                 'call_time' => (string) $assoc->created_at,
                 // Tenant đã ghi trên liên kết (xử lý đa tenant dùng đúng tenant này khi thử lại)
@@ -189,16 +198,31 @@ class SyncMissedCallTickets extends Command
     }
 
     /**
-     * Số hàng đợi của cuộc gọi (chặng Queue trong CDR) để mô tả Ticket đúng như lần tạo đầu
+     * Số hàng đợi của các cuộc gọi (chặng Queue trong CDR) để mô tả Ticket đúng như lần tạo đầu.
+     * Mỗi cuộc lấy chặng Queue sớm nhất; cuộc không có chặng Queue (hoặc dst rỗng) không có trong kết quả (dùng DEFAULT_QUEUE).
+     *
+     * @param  array<int, string>  $linkedIds
+     * @return array<string, string> linkedid => số hàng đợi
      */
-    private function queueOfCall(string $linkedId): string
+    private function queuesOfCalls(array $linkedIds): array
     {
-        $queue = DB::connection('asteriskcdrdb')->table('cdr')
-            ->where('linkedid', $linkedId)
-            ->where('lastapp', 'Queue')
-            ->value('dst');
+        $queues = [];
+        foreach (array_chunk(array_values(array_unique($linkedIds)), self::QUERY_CHUNK) as $chunk) {
+            $rows = DB::connection('asteriskcdrdb')->table('cdr')
+                ->where('lastapp', 'Queue')
+                ->whereIn('linkedid', $chunk)
+                ->orderBy('calldate')
+                ->orderBy('uniqueid')
+                ->get(['linkedid', 'dst']);
+            foreach ($rows as $row) {
+                $queue = trim((string) $row->dst);
+                if ($queue !== '' && ! isset($queues[(string) $row->linkedid])) {
+                    $queues[(string) $row->linkedid] = $queue;
+                }
+            }
+        }
 
-        return trim((string) $queue) ?: 'CSKH';
+        return $queues;
     }
 
     /**
