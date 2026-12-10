@@ -102,6 +102,35 @@ final class MissedCallTenantIsolationTest extends TestCase
         $this->assertSame([], $this->controller->calls, 'Không có Freshdesk của tenant 2 thì không gọi Freshdesk nào (không rơi sang tenant 1)');
     }
 
+    // ---------- Finding A4: cùng mã cuộc gọi ở hai tenant ----------
+
+    #[Test]
+    public function same_call_id_in_another_tenant_neither_blocks_nor_is_overwritten(): void
+    {
+        $this->previousMissedTicket(1, '9999000060.1', '555');
+
+        $result = $this->missedForTenantTwoByParameter('9999000060.1');
+
+        $this->assertSame(9001, (int) $result['ticket_id']);
+        $rows = DB::table('call_ticket_associations')->where('call_uniqueid', '9999000060.1')->orderBy('tenant_id')->get();
+        $this->assertCount(2, $rows);
+        $this->assertSame(['555', '9001'], [(string) $rows[0]->ticket_id, (string) $rows[1]->ticket_id]);
+        $this->assertSame([1, 2], [(int) $rows[0]->tenant_id, (int) $rows[1]->tenant_id]);
+    }
+
+    #[Test]
+    public function blacklist_record_for_a_shared_call_id_does_not_overwrite_the_other_tenant(): void
+    {
+        $this->previousMissedTicket(1, '9999000061.1', '555');
+        DB::table('customer_blacklist')->insert(['groupId' => 2, 'phone' => self::PHONE, 'calltype' => 'in', 'is_blacklist' => 1]);
+
+        $result = $this->missedForTenantTwoByParameter('9999000061.1');
+
+        $this->assertTrue($result['is_blacklisted']);
+        $this->assertSame('555', (string) DB::table('call_ticket_associations')->where('tenant_id', 1)->where('call_uniqueid', '9999000061.1')->value('ticket_id'));
+        $this->assertSame('BLACKLIST_BLOCKED', (string) DB::table('call_ticket_associations')->where('tenant_id', 2)->where('call_uniqueid', '9999000061.1')->value('missed_reason'));
+    }
+
     #[Test]
     public function explicit_tenant_does_not_merge_into_or_rename_tickets_of_other_tenants(): void
     {

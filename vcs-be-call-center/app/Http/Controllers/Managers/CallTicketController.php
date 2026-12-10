@@ -2316,7 +2316,10 @@ class CallTicketController extends Controller
         }
 
         // 1. Chống trùng lặp (Idempotency theo call_uniqueid)
-        $existing = CallTicketAssociation::where('call_uniqueid', $uniqueId)->first();
+        // Finding A4: cùng mã cuộc gọi có thể có liên kết ở tenant khác; lệnh chạy nền không có token nên lọc tenant tường minh
+        $existing = CallTicketAssociation::where('call_uniqueid', $uniqueId)
+            ->when($scopeTenantId !== null, fn ($q) => $q->where('tenant_id', $scopeTenantId))
+            ->first();
         if ($existing) {
             // Chuẩn hóa created_at theo đúng calldate thực tế của cuộc gọi nếu chưa khớp
             if (! empty($callTime) && (string) $existing->created_at != $callTime) {
@@ -2387,7 +2390,7 @@ class CallTicketController extends Controller
         if ($isBlacklisted) {
             // Lưu bản ghi liên kết ghi nhận bị chặn blacklist, không gọi Freshdesk API tạo Ticket
             $record = CallTicketAssociation::updateOrCreate(
-                ['call_uniqueid' => $uniqueId],
+                $tenantAttributes + ['call_uniqueid' => $uniqueId],
                 [
                     'ticket_id' => null,
                     'ticket_subject' => "[Bị chặn Blacklist] Số rác {$phone}",
@@ -2509,7 +2512,7 @@ class CallTicketController extends Controller
 
                 // Gán cuộc gọi mới vào chính ticket hiện tại, cập nhật ticket_subject mới
                 $record = CallTicketAssociation::updateOrCreate(
-                    ['call_uniqueid' => $uniqueId],
+                    $tenantAttributes + ['call_uniqueid' => $uniqueId],
                     [
                         'ticket_id' => (string) $existingTicketId,
                         'ticket_subject' => $newSubject,
@@ -2593,7 +2596,7 @@ class CallTicketController extends Controller
         }
 
         $record = CallTicketAssociation::updateOrCreate(
-            ['call_uniqueid' => $uniqueId],
+            $tenantAttributes + ['call_uniqueid' => $uniqueId],
             [
                 'ticket_id' => $newTicketId ? (string) $newTicketId : null,
                 'ticket_subject' => $subject,

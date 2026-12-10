@@ -95,10 +95,7 @@ class SyncMissedCallTickets extends Command
             }
 
             // 4. Lọc các cuộc gọi đã được ghi nhận trong call_ticket_associations (cuộc tạo Ticket lỗi đi theo dueRetryCalls)
-            $existingAssocs = empty($missedSessions) ? [] : CallTicketAssociation::whereIn('call_uniqueid', array_keys($missedSessions))
-                ->pluck('call_uniqueid')
-                ->toArray();
-            $existingSet = array_flip($existingAssocs);
+            $existingSet = array_flip($this->recordedCallIds($missedSessions));
 
             $pendingCalls = [];
             foreach ($missedSessions as $lId => $callData) {
@@ -114,6 +111,35 @@ class SyncMissedCallTickets extends Command
 
             return 1;
         }
+    }
+
+    /**
+     * Mã cuộc nhỡ đã có liên kết của đúng tenant xử lý cuộc đó (finding A4: cùng mã ở tenant khác không tính là đã ghi nhận).
+     * Chỉ có 1 tenant dùng hàng đợi, hoặc không xác định được tenant của cuộc: có liên kết ở bất kỳ tenant nào là đã ghi nhận (như cũ).
+     *
+     * @param  array<string, array<string, mixed>>  $missedSessions
+     * @return array<int, string>
+     */
+    private function recordedCallIds(array $missedSessions): array
+    {
+        if ($missedSessions === []) {
+            return [];
+        }
+        $tenantsByCall = [];
+        foreach (DB::table('call_ticket_associations')->whereIn('call_uniqueid', array_keys($missedSessions))->get(['call_uniqueid', 'tenant_id']) as $row) {
+            $tenantsByCall[(string) $row->call_uniqueid][] = (int) $row->tenant_id;
+        }
+
+        $multiTenant = count(MissedCallTenantResolver::publishedTenantIds()) > 1 && config('app.missed_call_multi_tenant');
+        $recorded = [];
+        foreach ($tenantsByCall as $callId => $tenants) {
+            $owner = $multiTenant ? MissedCallTenantResolver::resolve((string) $missedSessions[$callId]['queue']) : null;
+            if ($owner === null || in_array($owner, $tenants, true)) {
+                $recorded[] = (string) $callId;
+            }
+        }
+
+        return $recorded;
     }
 
     /**

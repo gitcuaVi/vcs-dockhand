@@ -38,7 +38,8 @@ trait BuildsMissedCallFixture
         Schema::create('call_ticket_associations', function (Blueprint $t): void {
             $t->id();
             $t->unsignedBigInteger('tenant_id')->default(0);
-            $t->string('call_uniqueid', 64)->unique();
+            $t->string('call_uniqueid', 64);
+            $t->unique(['tenant_id', 'call_uniqueid']); // finding A4: duy nhất theo tenant
             foreach (['ticket_id', 'previous_ticket_id', 'ticket_subject', 'contact_id', 'contact_name', 'customer_phone', 'direction',
                 'agent_extension', 'agent_name', 'recording_url', 'missed_reason', 'status', 'reassign_reason', 'reassigned_by', 'freshdesk_note_id'] as $c) {
                 $t->string($c)->nullable();

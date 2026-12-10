@@ -62,7 +62,8 @@ final class MissedCallTenantGuardTest extends TestCase
         Schema::create('call_ticket_associations', function (Blueprint $t): void {
             $t->id();
             $t->unsignedBigInteger('tenant_id')->default(0);
-            $t->string('call_uniqueid', 64)->unique();
+            $t->string('call_uniqueid', 64);
+            $t->unique(['tenant_id', 'call_uniqueid']); // finding A4: duy nhất theo tenant
             foreach (['ticket_id', 'previous_ticket_id', 'ticket_subject', 'contact_id', 'contact_name', 'customer_phone', 'direction',
                 'agent_extension', 'agent_name', 'recording_url', 'missed_reason', 'status', 'reassign_reason', 'reassigned_by', 'freshdesk_note_id'] as $c) {
                 $t->string($c)->nullable();
@@ -216,6 +217,30 @@ final class MissedCallTenantGuardTest extends TestCase
 
         $this->assertSame(1, $this->tenantOf(self::CALL_ID));
         $this->assertSame('', $this->tenantAlerts());
+    }
+
+    #[Test]
+    public function same_call_id_recorded_for_another_tenant_does_not_hide_the_call_from_the_owning_tenant(): void
+    {
+        $this->addSecondTenant('30000');
+        DB::table('call_ticket_associations')->insert(['tenant_id' => 2, 'call_uniqueid' => self::CALL_ID, 'is_missed_call' => 1, 'status' => 'unassigned']);
+
+        $this->runCron();
+
+        $this->assertSame(1, DB::table('call_ticket_associations')->where('tenant_id', 1)->where('call_uniqueid', self::CALL_ID)->count(), 'Tenant sở hữu hàng đợi vẫn được ghi nhận cuộc nhỡ');
+        $this->assertSame(2, DB::table('call_ticket_associations')->where('call_uniqueid', self::CALL_ID)->count());
+    }
+
+    #[Test]
+    public function call_already_recorded_for_the_owning_tenant_is_not_recorded_again(): void
+    {
+        $this->addSecondTenant('30000');
+        DB::table('call_ticket_associations')->insert(['tenant_id' => 1, 'call_uniqueid' => self::CALL_ID, 'ticket_id' => '777', 'is_missed_call' => 1, 'status' => 'assigned']);
+
+        $this->runCron();
+
+        $this->assertSame(1, DB::table('call_ticket_associations')->where('call_uniqueid', self::CALL_ID)->count());
+        $this->assertSame('777', (string) DB::table('call_ticket_associations')->where('call_uniqueid', self::CALL_ID)->value('ticket_id'));
     }
 
     #[Test]
