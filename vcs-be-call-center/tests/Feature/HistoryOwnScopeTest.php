@@ -31,6 +31,12 @@ final class HistoryOwnScopeTest extends TestCase
 
     private const CALL_B = '1796020002.102';
 
+    /** Cuộc của Agent A trên máy 2002 (phiên Hotdesk 10:00-11:00) */
+    private const CALL_A_HOTDESK = '1796020003.103';
+
+    /** Cuộc trên máy 2000 lúc 12:30: máy A được gán nhưng lúc đó Agent B giữ máy */
+    private const CALL_ON_A_OLD_EXT_B_TIME = '1796020004.104';
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -100,6 +106,79 @@ final class HistoryOwnScopeTest extends TestCase
 
         $this->assertCount(1, (array) $response->json('data.calls'));
         $this->assertSame(['2000'], $this->extensionsOf($response));
+    }
+
+    /** Phiên Hotdesk: Agent giữ máy nhánh trong khoảng [from, to] (to = null: còn mở) */
+    private function holdExtension(string $fdUserId, string $ext, string $from, ?string $to): void
+    {
+        DB::table('agent_status_logs')->insert([
+            'tenant_id' => 1, 'fd_user_id' => $fdUserId, 'agent_name' => $fdUserId, 'extension' => $ext,
+            'hotdesk_session_key' => "{$fdUserId}-{$ext}-{$from}", 'status' => 'AVAILABLE', 'started_at' => $from, 'ended_at' => $to,
+        ]);
+    }
+
+    /** Agent A (1001) dùng máy 2000 rồi 2002; Agent B (1002) dùng máy 2000 từ 12:00. Cuộc gọi vào máy 2002 lúc 10:30 và máy 2000 lúc 12:30 */
+    private function hotdeskScenario(): void
+    {
+        $this->grant('cti_agent', ['history.view_own']);
+        $this->holdExtension('1001', '2000', '2026-12-04 08:00:00', '2026-12-04 09:30:00');
+        $this->holdExtension('1001', '2002', '2026-12-04 10:00:00', '2026-12-04 11:00:00');
+        $this->holdExtension('1002', '2000', '2026-12-04 12:00:00', null);
+        $this->inbound(self::CALL_A_HOTDESK, '0900000003', '2002', '2026-12-04 10:30:00');
+        $this->inbound(self::CALL_ON_A_OLD_EXT_B_TIME, '0900000004', '2000', '2026-12-04 12:30:00');
+    }
+
+    #[Test]
+    public function history_follows_the_agent_across_every_extension_the_agent_used(): void
+    {
+        $this->hotdeskScenario();
+
+        $response = $this->historyAs('cti_agent', self::AGENT_A)->assertOk();
+
+        // Cuộc lúc 09:00 máy 2000 và 10:30 máy 2002 là của A; cuộc 12:30 máy 2000 là của B dù 2000 là máy A được gán; cuộc máy 2001 không phải
+        $this->assertCount(2, (array) $response->json('data.calls'));
+        $this->assertSame(['2000', '2002'], $this->extensionsOf($response));
+    }
+
+    #[Test]
+    public function a_call_on_the_agents_assigned_extension_made_by_another_agent_is_not_theirs(): void
+    {
+        $this->hotdeskScenario();
+
+        $phones = array_map(static fn (array $call): string => (string) $call['customer_phone'], (array) $this->historyAs('cti_agent', self::AGENT_A)->json('data.calls'));
+
+        $this->assertNotContains('0900000004', $phones);
+        $this->assertContains('0900000003', $phones);
+    }
+
+    #[Test]
+    public function recording_access_follows_the_agent_not_the_current_extension(): void
+    {
+        $this->hotdeskScenario();
+        $denials = 0;
+        Log::listen(static function ($event) use (&$denials): void {
+            if (str_contains((string) $event->message, 'history.view_own')) {
+                $denials++;
+            }
+        });
+
+        // Cuộc của A trên máy 2002 (không phải máy A đang được gán): không bị từ chối vì "không phải cuộc của tài khoản"
+        $this->getJson('/api/v1/calls/'.self::CALL_A_HOTDESK.'/recording', $this->headersFor('cti_agent', self::AGENT_A));
+        $this->assertSame(0, $denials);
+
+        // Cuộc trên máy 2000 lúc B giữ máy: bị từ chối dù 2000 là máy A được gán
+        $this->getJson('/api/v1/calls/'.self::CALL_ON_A_OLD_EXT_B_TIME.'/recording', $this->headersFor('cti_agent', self::AGENT_A))->assertStatus(404);
+        $this->assertSame(1, $denials);
+    }
+
+    #[Test]
+    public function filter_options_list_every_extension_the_agent_used(): void
+    {
+        $this->hotdeskScenario();
+
+        $data = (array) $this->postJson('/api/v1/calls/filter-options', [], $this->headersFor('cti_agent', self::AGENT_A))->assertOk()->json('data');
+
+        $this->assertSame(['2000', '2002'], $data['extensions']);
     }
 
     #[Test]

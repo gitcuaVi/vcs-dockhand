@@ -1504,16 +1504,16 @@ class CallTicketController extends Controller
             return true;
         }
 
-        $ownExtension = OwnCallScope::ownExtension($claims);
-        if ($ownExtension === '') {
+        $identity = OwnCallScope::identity($claims);
+        if ($identity['fd_user_id'] === '') {
             return false;
         }
         $recorded = trim((string) $recordedExtension);
-        if ($recorded === $ownExtension) {
+        if ($recorded !== '' && $recorded === $identity['extension']) {
             return true;
         }
 
-        $match = $this->cdrLegsMatch($uniqueId, fn (): array => [$ownExtension => true]);
+        $match = $this->callHeldByOwnAgent($uniqueId, $claims);
 
         return $match === true || ($match === null && $recorded === '');
     }
@@ -1693,12 +1693,94 @@ class CallTicketController extends Controller
     private function ownsCall(string $uniqueId): bool
     {
         $claims = (array) request()->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
-        $ownExtension = OwnCallScope::ownExtension($claims);
-        if ($ownExtension === '') {
+
+        return $this->callHeldByOwnAgent($uniqueId, $claims) === true;
+    }
+
+    /**
+     * Cuộc gọi có chặng ở máy nhánh mà Agent của token đang giữ vào lúc gọi (theo phiên Hotdesk, không theo máy nhánh hiện tại).
+     * Máy nhánh không có phiên Hotdesk nào vào lúc đó thì tính cho Agent đang được gán máy này.
+     *
+     * @param  array<string, mixed>  $claims
+     * @return bool|null true: là cuộc của Agent; false: có CDR nhưng không phải; null: chưa có CDR
+     */
+    private function callHeldByOwnAgent(string $uniqueId, array $claims): ?bool
+    {
+        $identity = OwnCallScope::identity($claims);
+        if ($identity['fd_user_id'] === '') {
             return false;
         }
+        foreach (['asteriskcdrdb', 'pbx01', 'voice_server_1'] as $conn) {
+            try {
+                $tableName = ($conn === 'pbx01') ? 'asteriskcdrdb.cdr' : 'cdr';
+                $legs = \DB::connection($conn)->table($tableName)
+                    ->where(fn ($q) => $q->where('uniqueid', $uniqueId)->orWhere('linkedid', $uniqueId))
+                    ->get();
+            } catch (\Throwable $e) {
+                continue;
+            }
+            if ($legs->isEmpty()) {
+                continue;
+            }
+            $times = $legs->map(static fn (object $leg): int => (int) strtotime((string) ($leg->calldate ?? '')))->filter()->all();
+            $from = date('Y-m-d H:i:s', ($times ? min($times) : time()) - 6 * 3600);
+            $to = date('Y-m-d H:i:s', ($times ? max($times) : time()) + 6 * 3600);
+            try {
+                $resolver = new HotdeskAgentResolver((int) ($claims['gid'] ?? 0), $from, $to, []);
+            } catch (\Throwable $e) {
+                // Không đọc được phiên Hotdesk: kiểm theo máy nhánh đang gán như trước, không để thao tác bị lỗi
+                \Log::warning('[Ownership] Không đọc được phiên Hotdesk, kiểm theo máy nhánh đang gán: '.$e->getMessage());
+                $current = $identity['extension'];
 
-        return $this->cdrLegsMatch($uniqueId, fn (): array => [$ownExtension => true]) === true;
+                return $current !== '' && $legs->contains(fn (object $leg): bool => $this->legBelongsToNumbers($leg, [$current => true]));
+            }
+
+            return $legs->contains($this->legHeldByAgentCheck($resolver, $identity['fd_user_id'], $identity['extension']));
+        }
+
+        return null;
+    }
+
+    /**
+     * Hàm kiểm tra một chặng CDR có thuộc Agent không: máy nhánh trong chặng do Agent đó giữ vào lúc gọi (phiên Hotdesk), hoặc
+     * không có phiên nào ghi nhận và là máy đang gán cho Agent đó.
+     */
+    private function legHeldByAgentCheck(HotdeskAgentResolver $resolver, string $fdUserId, string $currentExtension): \Closure
+    {
+        return function (object $leg) use ($resolver, $fdUserId, $currentExtension): bool {
+            $ts = (int) strtotime((string) ($leg->calldate ?? ''));
+            foreach ($this->legExtensions($leg) as $extension) {
+                $holder = $resolver->idAt($extension, $ts);
+                if ($holder === $fdUserId || ($holder === null && $currentExtension !== '' && $extension === $currentExtension)) {
+                    return true;
+                }
+            }
+
+            return false;
+        };
+    }
+
+    /**
+     * Các máy nhánh xuất hiện trong chặng CDR: src, dst, cnum (số 3-5 chữ số) và máy lẻ trong tên kênh.
+     *
+     * @return array<int, string>
+     */
+    private function legExtensions(object $leg): array
+    {
+        $extensions = [];
+        foreach ([$leg->src ?? '', $leg->dst ?? '', $leg->cnum ?? ''] as $value) {
+            $value = trim((string) $value);
+            if (preg_match('/^[1-9]\d{2,4}$/', $value) === 1) {
+                $extensions[$value] = true;
+            }
+        }
+        foreach ([$leg->channel ?? '', $leg->dstchannel ?? ''] as $channel) {
+            if (preg_match('#/(\d{2,8})[-@]#', (string) $channel, $m) === 1) {
+                $extensions[$m[1]] = true;
+            }
+        }
+
+        return array_map('strval', array_keys($extensions));
     }
 
     private function findCdrRecord($uniqueId, $finalAgent = null, $callDate = null)
@@ -5930,16 +6012,21 @@ class CallTicketController extends Controller
                 $readStartDate = date('Y-m-d H:i:s', $startBoundTs - $edgeSpan);
                 $queryEndDate = date('Y-m-d H:i:s', max((int) strtotime((string) $queryEndDate), $endBoundTs) + $edgeSpan);
             }
-            // history.view_own (finding T11): tài khoản không có tab.history chỉ xem cuộc gọi của máy nhánh đang gán cho chính mình.
-            // Máy nhánh lấy từ token; máy nhánh / Agent / cột lọc client gửi bị thay hết, không tin giá trị client.
+            // history.view_own (finding T11): tài khoản không có tab.history chỉ xem cuộc gọi của chính Agent của token.
+            // "Của Agent" tính theo phiên Hotdesk (agent_status_logs): chặng ở máy nhánh mà Agent đang giữ vào lúc gọi, nên Agent
+            // dùng nhiều máy nhánh vẫn thấy đủ, và cuộc gọi của Agent khác trên máy nhánh này lúc khác không lẫn vào.
+            // Agent lấy từ token; máy nhánh / Agent / cột lọc client gửi bị thay hết, không tin giá trị client.
             $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
-            $ownOnlyExt = null;
+            $ownLegCheck = null;
             if (OwnCallScope::isOwnOnly($claims)) {
-                $ownOnlyExt = OwnCallScope::ownExtension($claims);
-                if ($ownOnlyExt === '') {
+                $identity = OwnCallScope::identity($claims);
+                $ownResolver = new HotdeskAgentResolver($group->id, $readStartDate, $queryEndDate, []);
+                $ownExtensions = array_values(array_unique(array_filter([...$ownResolver->extensionsOf($identity['fd_user_id']), $identity['extension']], 'strlen')));
+                if ($identity['fd_user_id'] === '' || $ownExtensions === []) {
                     return response()->json(['code' => 403, 'message' => 'Tài khoản chưa được gán máy nhánh nên chưa có lịch sử cuộc gọi.'], 403);
                 }
-                $request->merge(['extensions' => [$ownOnlyExt], 'agent_id' => '', 'ext_filter' => '']);
+                $ownLegCheck = $this->legHeldByAgentCheck($ownResolver, $identity['fd_user_id'], $identity['extension']);
+                $request->merge(['extensions' => $ownExtensions, 'agent_id' => '', 'ext_filter' => '']);
             }
             $filterDirection = $request->input('direction') ?: 'all';
             $filterStatus = $request->input('status') ?: 'all';
@@ -6006,7 +6093,7 @@ class CallTicketController extends Controller
             $isCdrTruncated = false;
             $requestedExts = $request->input('extensions');
             // Cuộc chỉ có chặng Queue (chưa đổ chuông máy nào) là của hàng đợi chứ không của một Agent: không thêm cho tài khoản chỉ xem cuộc của mình
-            $queueOnlyNumbers = $ownOnlyExt !== null ? [] : $this->queueOnlyScope($group, is_array($requestedExts) ? $requestedExts : []);
+            $queueOnlyNumbers = $ownLegCheck !== null ? [] : $this->queueOnlyScope($group, is_array($requestedExts) ? $requestedExts : []);
 
             foreach ($connections as $conn) {
                 try {
@@ -6044,6 +6131,11 @@ class CallTicketController extends Controller
                 } catch (\Exception $cdrErr) {
                     \Log::debug("[getCallLogsMetadata] Lỗi truy vấn CDR {$conn}: ".$cdrErr->getMessage());
                 }
+            }
+
+            // history.view_own: chỉ giữ chặng CDR mà Agent của token đang giữ máy nhánh vào lúc gọi (lọc máy nhánh ở trên chỉ thu hẹp truy vấn)
+            if ($ownLegCheck !== null) {
+                $cdrRows = $cdrRows->filter($ownLegCheck)->values();
             }
 
             // 4. Nhận diện các phiên gọi đã nhấc máy (Answered Sessions) & Khử trùng lặp Sub-CDR theo LinkedID

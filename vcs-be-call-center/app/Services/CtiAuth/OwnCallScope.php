@@ -61,11 +61,28 @@ final class OwnCallScope
      */
     public static function ownExtension(array $claims): string
     {
+        return self::identity($claims)['extension'];
+    }
+
+    /**
+     * Agent của token: fd_user_id (khoá nhận diện theo phiên Hotdesk) và máy nhánh đang gán. Cả hai rỗng nếu không tra được.
+     * Cuộc gọi của Agent tính theo Agent chứ không theo máy nhánh: một Agent có thể dùng nhiều máy nhánh (Hotdesk) và một máy
+     * nhánh có thể do nhiều Agent dùng ở các thời điểm khác nhau.
+     *
+     * @param  array<string, mixed>  $claims
+     * @return array{fd_user_id: string, extension: string}
+     */
+    public static function identity(array $claims): array
+    {
+        $none = ['fd_user_id' => '', 'extension' => ''];
         if (! isset($claims['sub'])) {
-            return '';
+            return $none;
+        }
+        $config = FreshdeskConfig::where('id', (int) $claims['sub'])->where('groupId', (int) ($claims['gid'] ?? 0))->first(['fd_userId', 'extension']);
+        if ($config === null) {
+            return $none;
         }
 
-        return trim((string) FreshdeskConfig::where('id', (int) $claims['sub'])
-            ->where('groupId', (int) ($claims['gid'] ?? 0))->value('extension'));
+        return ['fd_user_id' => trim((string) $config->fd_userId), 'extension' => trim((string) $config->extension)];
     }
 }

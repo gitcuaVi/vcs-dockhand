@@ -90,6 +90,26 @@ final class HotdeskAgentResolver
     }
 
     /**
+     * Các máy nhánh mà Agent $fdUserId đã dùng (có phiên Hotdesk) trong khoảng nạp của resolver
+     *
+     * @return array<int, string>
+     */
+    public function extensionsOf($fdUserId)
+    {
+        $extensions = [];
+        foreach ($this->sessionsByExt as $ext => $sessions) {
+            foreach ($sessions as $session) {
+                if ((string) $session['fd_user_id'] === (string) $fdUserId) {
+                    $extensions[] = (string) $ext;
+                    break;
+                }
+            }
+        }
+
+        return $extensions;
+    }
+
+    /**
      * Phiên Hotdesk đang dùng máy nhánh $ext tại thời điểm $ts
      *
      * @return array|null

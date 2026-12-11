@@ -254,11 +254,19 @@ class CallReportController extends Controller
             return ['agents' => [], 'extensions' => []];
         }
         $fdUserId = trim((string) $config->fd_userId);
-        $extension = preg_replace('/\D/', '', (string) $config->extension);
+        // Máy nhánh đang gán và mọi máy nhánh Agent đã dùng theo phiên Hotdesk (một Agent có thể dùng nhiều máy nhánh)
+        $extensions = [(string) preg_replace('/\D/', '', (string) $config->extension)];
+        if ($fdUserId !== '') {
+            foreach (DB::table('agent_status_logs')->where('tenant_id', (int) ($claims['gid'] ?? 0))->where('fd_user_id', $fdUserId)->distinct()->pluck('extension') as $used) {
+                $extensions[] = (string) preg_replace('/\D/', '', (string) $used);
+            }
+        }
+        $extensions = array_values(array_unique(array_filter($extensions, 'strlen')));
+        sort($extensions, SORT_NATURAL);
 
         return [
             'agents' => $fdUserId === '' ? [] : [['fd_user_id' => $fdUserId, 'name' => trim((string) $config->fd_name) ?: $fdUserId]],
-            'extensions' => $extension === '' ? [] : [(string) $extension],
+            'extensions' => $extensions,
         ];
     }
 
