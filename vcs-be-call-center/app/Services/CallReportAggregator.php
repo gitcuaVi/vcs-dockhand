@@ -232,7 +232,9 @@ class CallReportAggregator
             case 'missed':
             case 'canceled':
             case 'other_answered':
-                return $call['direction'] === 'inbound' && self::hasAttempt($call, $fdUserId, '') && self::agentOutcomeInCall($call, $fdUserId) === $metric;
+                // Agent nhận cuộc chuyển của chính cuộc này thì kết quả là Trả lời (xem addTransferStats), không nằm ở ba cột này
+                return $call['direction'] === 'inbound' && self::hasAttempt($call, $fdUserId, '') && ! self::isTransferReceiver($call, $fdUserId)
+                    && self::agentOutcomeInCall($call, $fdUserId) === $metric;
             case 'offered':
                 return self::hasAttempt($call, $fdUserId, '') || self::isTransferReceiver($call, $fdUserId);
             default:
@@ -320,6 +322,15 @@ class CallReportAggregator
                 continue;
             }
             $touch($fdUserId, $transfer['agent_name']);
+            // Agent đã được đổ chuông ở cuộc này (kết quả "Nhỡ" / "Khách ngắt" / "Máy khác đã nghe" đã ghi ở trên) rồi lại nhận
+            // cuộc chuyển: kết quả của Agent là Trả lời. Bỏ kết quả cũ để mỗi cuộc chỉ nằm ở một cột và bốn cột vẫn cộng bằng Phân phối
+            // (QA 11/12/2026: dòng Thịnh Nguyễn 9 phân phối nhưng 3 + 0 + 6 + 2 = 11).
+            foreach (['missed', 'canceled', 'other_answered'] as $outcome) {
+                if (isset($counted[$fdUserId.'|'.$outcome])) {
+                    unset($counted[$fdUserId.'|'.$outcome]);
+                    $stats[$fdUserId][$outcome]--;
+                }
+            }
             foreach (['offered', 'answered'] as $metric) {
                 if (! isset($counted[$fdUserId.'|'.$metric])) {
                     $counted[$fdUserId.'|'.$metric] = true;

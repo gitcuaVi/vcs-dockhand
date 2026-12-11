@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Services\CtiAuth\CtiAuthConfig;
+use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
@@ -49,6 +51,7 @@ final class SoftphoneSessionTest extends TestCase
             $t->dateTime('started_at');
             $t->dateTime('ended_at')->nullable();
             $t->unsignedInteger('duration_seconds')->nullable();
+            $t->dateTime('last_seen_at')->nullable();
         });
     }
 
@@ -150,6 +153,47 @@ final class SoftphoneSessionTest extends TestCase
 
         $this->check(self::OTHER_PLACE_KEY, ['claim' => true])->assertJsonPath('data.is_owner', true);
         $this->check(self::OLD_KEY)->assertJsonPath('data.is_owner', false);
+    }
+
+    #[Test]
+    public function heartbeat_stores_last_seen_on_the_open_status_row_at_most_once_a_minute(): void
+    {
+        Carbon::setTestNow(Carbon::parse('2026-12-11 08:00:00'));
+        $this->check(self::OLD_KEY, ['claim' => true]);
+        $this->logStatus(self::OLD_KEY, 'AVAILABLE')->assertJsonPath('code', 200);
+        $this->assertNull($this->lastSeen());
+
+        // Lần báo đầu sau khi đã có dòng trạng thái mở: ghi mốc
+        $this->check(self::OLD_KEY);
+        $this->assertSame('2026-12-11 08:00:00', $this->lastSeen());
+
+        // 30 giây sau: trong khoảng giới hạn, không ghi lại
+        Carbon::setTestNow(Carbon::parse('2026-12-11 08:00:30'));
+        $this->check(self::OLD_KEY);
+        $this->assertSame('2026-12-11 08:00:00', $this->lastSeen());
+
+        // Quá một phút: ghi mốc mới
+        Carbon::setTestNow(Carbon::parse('2026-12-11 08:01:10'));
+        $this->check(self::OLD_KEY);
+        $this->assertSame('2026-12-11 08:01:10', $this->lastSeen());
+        Carbon::setTestNow();
+    }
+
+    #[Test]
+    public function heartbeat_still_succeeds_when_the_table_has_no_last_seen_column(): void
+    {
+        Schema::table('agent_status_logs', function (Blueprint $t): void {
+            $t->dropColumn('last_seen_at');
+        });
+
+        $this->check(self::OLD_KEY, ['claim' => true])->assertJsonPath('data.is_owner', true);
+    }
+
+    private function lastSeen(): ?string
+    {
+        $value = DB::table('agent_status_logs')->where('hotdesk_session_key', self::OLD_KEY)->value('last_seen_at');
+
+        return $value === null ? null : (string) $value;
     }
 
     /**

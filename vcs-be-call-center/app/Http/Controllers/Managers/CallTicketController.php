@@ -5104,6 +5104,8 @@ class CallTicketController extends Controller
 
             // 2. Nạp danh mục Tên nhân viên từ FreshdeskConfig và bảng users của đúng tenant hiện tại
             $agentNameMap = [];
+            // Agent của tenant đã gán máy nhánh (không tính tài khoản đã xóa): Agent không còn trong hàng đợi nào hiển thị Ngoại tuyến
+            $configuredAgentNames = [];
             try {
                 $fdConfigs = FreshdeskConfig::where('groupId', $group->id)
                     ->whereNotNull('extension')
@@ -5113,6 +5115,9 @@ class CallTicketController extends Controller
                     $ext = trim((string) $fc->extension);
                     if ($ext) {
                         $agentNameMap[$ext] = trim((string) $fc->fd_name);
+                        if (strtolower((string) $fc->status) !== 'trash') {
+                            $configuredAgentNames[$ext] = $agentNameMap[$ext];
+                        }
                     }
                 }
             } catch (\Exception $e) {
@@ -5330,6 +5335,9 @@ class CallTicketController extends Controller
                     }
                 }
             }
+
+            // 5a. Agent đã gán máy nhánh nhưng không còn là thành viên hàng đợi nào (bấm "Rời hết"): hiển thị Ngoại tuyến
+            $tenantMembersMap = \App\Services\WallboardOfflineAgents::withUnqueuedAgents($tenantMembersMap, $configuredAgentNames);
 
             // 5b. Nội dung lý do OTHER do Agent nhập (tổng đài chỉ biết mã OTHER) lấy từ dòng trạng thái đang mở trong agent_status_logs
             try {
@@ -6434,9 +6442,12 @@ class CallTicketController extends Controller
                 if ($recLeg && ! empty($recLeg->recordingfile) && (int) ($recLeg->billsec ?? 0) > 0) {
                     $displayLeg['recordingfile'] = $recLeg->recordingfile;
                     $displayLeg['recording_uniqueid'] = (string) $recLeg->uniqueid;
+                    // Thời gian đàm thoại của chặng được ghi âm: ước lượng độ dài file khi chưa có số đo (QA 11/12/2026: cột Thời lượng ghi âm của file xuất toàn "--")
+                    $displayLeg['recording_billsec'] = (int) $recLeg->billsec;
                 } else {
                     $displayLeg['recordingfile'] = null;
                     $displayLeg['recording_uniqueid'] = null;
+                    $displayLeg['recording_billsec'] = null;
                 }
 
                 $dedupedCalls[] = $displayLeg;
@@ -6817,6 +6828,8 @@ class CallTicketController extends Controller
                     'talk_duration_seconds' => $talkSec,
                     'call_duration_seconds' => $callSec,
                     'recording_duration_seconds' => $recDurationSeconds,
+                    // Ước lượng khi chưa đo file (null nếu cuộc gọi không có ghi âm): file xuất dùng khi recording_duration_seconds trống
+                    'recording_billsec' => isset($call['recording_billsec']) ? (int) $call['recording_billsec'] : null,
                     'duration_formatted' => $talkDurationFormatted,
                     'talk_duration_formatted' => $talkDurationFormatted,
                     'call_duration_formatted' => $callDurationFormatted,
@@ -7257,6 +7270,12 @@ class CallTicketController extends Controller
     const SOFTPHONE_SESSION_CACHE_MINUTES = 10080;
 
     /**
+     * Khoảng cách tối thiểu giữa hai lần ghi last_seen_at vào agent_status_logs (giây); Softphone báo 30 giây một lần
+     * nên mốc trong CSDL chậm tối đa khoảng 1,5 phút so với lần báo cuối
+     */
+    const SOFTPHONE_SEEN_DB_SECONDS = 60;
+
+    /**
      * Nơi giữ Softphone hỏi lại mỗi 30 giây, kèm cờ đang có cuộc gọi / Wrap-up (busy).
      * Quá số giây này không hỏi lại thì cờ busy hết hiệu lực (nơi khác bấm giành được).
      * Không dùng để tự chuyển Softphone: Chrome giãn / tạm dừng bộ hẹn giờ của cửa sổ bị ẩn, nơi đang dùng thật có thể im lặng nhiều phút.
@@ -7508,7 +7527,7 @@ class CallTicketController extends Controller
                     // không có dữ liệu hoạt động (Agent đóng trình duyệt đột ngột, phiên cũ) thì không suy diễn, đóng tại thời điểm bắt đầu
                     $rowEndedAt = $row->hotdesk_session_key === $sessionKey
                         ? $occurredAt->copy()
-                        : $this->resolveSessionLastSeen($group->id, $fdUserId, $row->hotdesk_session_key, $rowStartedAt, $occurredAt);
+                        : $this->resolveSessionLastSeen($group->id, $fdUserId, $row->hotdesk_session_key, $rowStartedAt, $occurredAt, $row->last_seen_at ?? null);
                     if ($rowEndedAt->lt($rowStartedAt)) {
                         $rowEndedAt = $rowStartedAt->copy();
                     }
@@ -7669,21 +7688,55 @@ class CallTicketController extends Controller
 
     private function markSoftphoneSessionSeen($tenantId, $fdUserId, $sessionKey)
     {
-        \Cache::put($this->softphoneSeenCacheKey($tenantId, $fdUserId, $sessionKey), time(), self::SOFTPHONE_SESSION_CACHE_MINUTES * 60);
+        $cacheKey = $this->softphoneSeenCacheKey($tenantId, $fdUserId, $sessionKey);
+        \Cache::put($cacheKey, time(), self::SOFTPHONE_SESSION_CACHE_MINUTES * 60);
+        $this->persistSoftphoneSeen($tenantId, $fdUserId, $sessionKey, $cacheKey);
     }
 
     /**
-     * Lần cuối một phiên Softphone còn hoạt động, giới hạn trong [bắt đầu dòng trạng thái, thời điểm ghi mới]
+     * Ghi mốc "còn hoạt động" lên các dòng trạng thái đang mở của phiên (tối đa mỗi SOFTPHONE_SEEN_DB_SECONDS giây một lần).
+     * Cache là file trong container nên mất khi tạo lại container; mốc trong CSDL thì còn, dùng để đóng dòng bị kẹt đúng giờ.
+     * Lỗi ghi không được làm hỏng nhịp báo của Softphone.
+     */
+    private function persistSoftphoneSeen($tenantId, $fdUserId, $sessionKey, string $cacheKey): void
+    {
+        try {
+            if (! \Cache::add($cacheKey.':db', 1, self::SOFTPHONE_SEEN_DB_SECONDS)) {
+                return;
+            }
+            $updated = DB::table('agent_status_logs')
+                ->where('tenant_id', $tenantId)
+                ->where('fd_user_id', $fdUserId)
+                ->where('hotdesk_session_key', $sessionKey)
+                ->whereNull('ended_at')
+                ->update(['last_seen_at' => Carbon::now()->format('Y-m-d H:i:s')]);
+            // Chưa có dòng mở (vừa ghi trạng thái đầu tiên của phiên): không giữ giới hạn, lần báo sau ghi ngay
+            if ($updated === 0) {
+                \Cache::forget($cacheKey.':db');
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('[CallTicketController@persistSoftphoneSeen] Không ghi được last_seen_at: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Lần cuối một phiên Softphone còn hoạt động (lấy mốc muộn hơn giữa cache và cột last_seen_at của dòng),
+     * giới hạn trong [bắt đầu dòng trạng thái, thời điểm ghi mới]
      *
+     * @param  string|null  $rowLastSeenAt  Cột last_seen_at của dòng đang đóng
      * @return Carbon
      */
-    private function resolveSessionLastSeen($tenantId, $fdUserId, $sessionKey, Carbon $rowStartedAt, Carbon $occurredAt)
+    private function resolveSessionLastSeen($tenantId, $fdUserId, $sessionKey, Carbon $rowStartedAt, Carbon $occurredAt, $rowLastSeenAt = null)
     {
         $seenAt = \Cache::get($this->softphoneSeenCacheKey($tenantId, $fdUserId, $sessionKey));
-        if (empty($seenAt)) {
+        $lastSeen = empty($seenAt) ? null : Carbon::createFromTimestamp((int) $seenAt)->setTimezone(config('app.timezone'));
+        if (! empty($rowLastSeenAt)) {
+            $stored = Carbon::parse($rowLastSeenAt);
+            $lastSeen = $lastSeen && $lastSeen->gt($stored) ? $lastSeen : $stored;
+        }
+        if (! $lastSeen) {
             return $rowStartedAt->copy();
         }
-        $lastSeen = Carbon::createFromTimestamp((int) $seenAt)->setTimezone(config('app.timezone'));
         if ($lastSeen->lt($rowStartedAt)) {
             return $rowStartedAt->copy();
         }

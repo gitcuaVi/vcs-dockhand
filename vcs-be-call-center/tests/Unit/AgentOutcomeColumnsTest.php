@@ -141,6 +141,52 @@ final class AgentOutcomeColumnsTest extends TestCase
         $this->assertSame(['abandon-logged', 'abandon-ringing', 'abandon-unlogged'], $this->drillIds(self::Y, 'canceled'));
     }
 
+    /**
+     * Cuộc vào hàng đợi: Z nghe, rồi chuyển cho Y; Y đã được đổ chuông (không nghe) ở vòng đầu, W bị hủy chuông.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function transferredCalls(): array
+    {
+        $call = $this->call('transferred-in', 'ANSWERED', [[self::Y, 'RINGNOANSWER'], [self::Z, 'CONNECT'], [self::W, CallReportService::EVENT_RING_OTHER_ANSWERED]], self::Z);
+        $call['transfers'] = [['fd_user_id' => self::Y, 'agent_name' => self::Y, 'talk_seconds' => 40, 'hold_seconds' => 0]];
+
+        return [$call];
+    }
+
+    #[Test]
+    public function agent_who_was_rung_and_then_received_the_transfer_counts_it_once_as_answered(): void
+    {
+        $window = ReportTimeWindow::parse('2026-12-04', '2026-12-04', '', '');
+        $rows = array_column(CallReportAggregator::agentSummary($this->transferredCalls(), [], $window, null, []), null, 'fd_user_id');
+
+        $y = $rows[self::Y];
+        $this->assertSame(1, $y['offered']);
+        $this->assertSame(1, $y['answered']);
+        $this->assertSame(0, $y['other_answered'], 'đã nhận cuộc chuyển thì không còn là "máy khác đã nghe"');
+        $this->assertSame(0, $y['missed']);
+        $this->assertSame(0, $y['canceled']);
+        foreach ($rows as $row) {
+            $this->assertSame($row['offered'], $row['answered'] + $row['missed'] + $row['canceled'] + $row['other_answered'], 'Agent '.$row['fd_user_id']);
+        }
+    }
+
+    #[Test]
+    public function drill_down_of_a_transfer_receiver_matches_the_counts(): void
+    {
+        $window = ReportTimeWindow::parse('2026-12-04', '2026-12-04', '', '');
+        $filter = static fn (string $metric): array => [
+            'queue' => '', 'direction' => '', 'result_group' => '', 'result' => '', 'date' => '', 'hour' => null, 'agent_ids' => null,
+            'fd_user_id' => self::Y, 'agent_metric' => $metric, 'window' => $window,
+        ];
+        $ids = fn (string $metric): array => array_column(CallReportAggregator::filterCalls($this->transferredCalls(), $filter($metric)), 'call_id');
+
+        $this->assertSame(['transferred-in'], $ids('answered'));
+        $this->assertSame([], $ids('other_answered'));
+        $this->assertSame([], $ids('missed'));
+        $this->assertSame([], $ids('canceled'));
+    }
+
     #[Test]
     public function summary_row_adds_up_to_offered_calls(): void
     {
