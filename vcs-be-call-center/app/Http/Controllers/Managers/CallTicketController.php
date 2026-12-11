@@ -7791,6 +7791,14 @@ class CallTicketController extends Controller
             $isOwner = ! $ownerBusy;
         }
 
+        // Ghi nhật ký khi chủ Softphone đổi hoặc yêu cầu giành quyền bị từ chối, để truy được nơi nào giành lại và lúc nào
+        // (một nơi cũ còn mở vẫn gửi tín hiệu sẽ lộ ra ở đây vì giành lại mỗi 30 giây)
+        $previousOwnerKey = is_array($owner) ? (string) ($owner['session_key'] ?? '') : '';
+        if ($isOwner && $previousOwnerKey !== $sessionKey) {
+            \Log::info("[SoftphoneSession] Đổi chủ tài khoản {$fdUserId} (tenant {$group->id}): ".($previousOwnerKey !== '' ? $previousOwnerKey : 'chưa có').' -> '.$sessionKey.' (claim='.(int) $claim.', peek='.(int) $peek.', busy='.(int) $busy.', mã cũ gửi kèm='.($previousKey !== '' ? $previousKey : 'không').')');
+        } elseif (! $isOwner && $claim) {
+            \Log::info("[SoftphoneSession] Từ chối giành quyền của {$sessionKey} (tài khoản {$fdUserId}, tenant {$group->id}): chủ hiện tại {$previousOwnerKey}, chủ ".($ownerBusy ? 'đang bận' : 'không bận').', peek='.(int) $peek);
+        }
         if ($isOwner) {
             \Cache::put($ownerCacheKey, ['session_key' => $sessionKey, 'busy' => $busy, 'seen_at' => $now], self::SOFTPHONE_SESSION_CACHE_MINUTES * 60);
         }

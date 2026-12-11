@@ -171,6 +171,63 @@ final class HistoryOwnScopeTest extends TestCase
         $this->assertSame(1, $denials);
     }
 
+    /** Chặng đổ chuông của hàng đợi tới một máy (giống HistoryQueueMissedAgentTest) */
+    private function queueRing(string $linkedId, string $uniqueId, string $ext, string $at, string $disposition, int $billsec = 0): void
+    {
+        $this->cdr($linkedId, $uniqueId, '0967424722', $ext, 'Dial', $disposition, $at, $billsec, "Local/{$ext}@from-queue-0000{$uniqueId};2", "PJSIP/{$ext}-0000a1");
+    }
+
+    /** Chặng Queue của khách (dst = số hàng đợi, billsec = thời gian chờ) */
+    private function queueLeg(string $linkedId, string $at, int $waitSeconds, string $disposition = 'NO ANSWER'): void
+    {
+        $this->cdr($linkedId, $linkedId, '0967424722', '5000', 'Queue', $disposition, $at, $waitSeconds, 'PJSIP/FPT_Trunk-0000a0', 'Local/2000@from-queue-1;1');
+    }
+
+    #[Test]
+    public function queue_call_nobody_answered_shows_as_queue_missed_to_an_agent_whose_extension_rang(): void
+    {
+        $this->grant('cti_agent', ['history.view_own']);
+        // Hàng đợi 5000 đổ chuông cả hai Agent (2000, 2001), không ai nghe
+        $this->queueRing('Q1', 'Q1a', '2000', '2026-12-05 11:00:00', 'NO ANSWER');
+        $this->queueRing('Q1', 'Q1b', '2001', '2026-12-05 11:00:00', 'NO ANSWER');
+        $this->queueLeg('Q1', '2026-12-05 11:00:00', 20);
+
+        $calls = (array) $this->historyAs('cti_agent', self::AGENT_A, ['startDate' => '2026-12-05 00:00:00', 'endDate' => '2026-12-05 23:59:59'])->assertOk()->json('data.calls');
+
+        $this->assertCount(1, $calls);
+        $this->assertTrue($calls[0]['is_missed']);
+        $this->assertSame('', $calls[0]['agent_extension'], 'cuộc nhỡ của hàng đợi, không gán cho máy nhánh nào');
+        $this->assertSame('5000', $calls[0]['queue_number']);
+    }
+
+    #[Test]
+    public function queue_missed_calls_that_never_rang_the_agent_are_hidden(): void
+    {
+        $this->grant('cti_agent', ['history.view_own']);
+        // Chỉ đổ chuông Agent B; một cuộc khác khách bỏ máy trước khi đổ chuông máy nào
+        $this->queueRing('Q2', 'Q2a', '2001', '2026-12-05 12:00:00', 'NO ANSWER');
+        $this->queueLeg('Q2', '2026-12-05 12:00:00', 20);
+        $this->queueLeg('Q3', '2026-12-05 12:30:00', 15, 'ANSWERED');
+
+        $calls = (array) $this->historyAs('cti_agent', self::AGENT_A, ['startDate' => '2026-12-05 00:00:00', 'endDate' => '2026-12-05 23:59:59'])->assertOk()->json('data.calls');
+
+        $this->assertCount(0, $calls);
+    }
+
+    #[Test]
+    public function queue_missed_call_rung_on_another_extension_of_the_agent_is_shown(): void
+    {
+        $this->holdExtension('1001', '2002', '2026-12-05 10:00:00', '2026-12-05 13:00:00');
+        $this->grant('cti_agent', ['history.view_own']);
+        $this->queueRing('Q4', 'Q4a', '2002', '2026-12-05 11:00:00', 'NO ANSWER');
+        $this->queueLeg('Q4', '2026-12-05 11:00:00', 20);
+
+        $calls = (array) $this->historyAs('cti_agent', self::AGENT_A, ['startDate' => '2026-12-05 00:00:00', 'endDate' => '2026-12-05 23:59:59'])->assertOk()->json('data.calls');
+
+        $this->assertCount(1, $calls);
+        $this->assertTrue($calls[0]['is_missed']);
+    }
+
     #[Test]
     public function filter_options_list_every_extension_the_agent_used(): void
     {

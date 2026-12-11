@@ -9,6 +9,7 @@ use Carbon\Carbon;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use PHPUnit\Framework\Attributes\Test;
@@ -144,6 +145,32 @@ final class SoftphoneSessionTest extends TestCase
         $this->logStatus(self::OTHER_PLACE_KEY, 'OFFLINE')->assertStatus(409);
 
         $this->check(self::NEW_KEY, ['claim' => true])->assertJsonPath('data.is_owner', false);
+    }
+
+    #[Test]
+    public function owner_changes_and_refused_claims_are_logged_so_a_place_that_keeps_reclaiming_can_be_traced(): void
+    {
+        $messages = [];
+        Log::listen(static function ($event) use (&$messages): void {
+            if (str_contains((string) $event->message, '[SoftphoneSession]')) {
+                $messages[] = (string) $event->message;
+            }
+        });
+
+        $this->check(self::OLD_KEY, ['claim' => true]);
+        $this->check(self::OLD_KEY);
+        $this->assertCount(1, $messages, 'nơi đang giữ báo định kỳ không sinh thêm dòng');
+        $this->assertStringContainsString('chưa có -> '.self::OLD_KEY, $messages[0]);
+
+        $this->check(self::OTHER_PLACE_KEY, ['claim' => true]);
+        $this->assertCount(2, $messages);
+        $this->assertStringContainsString(self::OLD_KEY.' -> '.self::OTHER_PLACE_KEY, $messages[1]);
+
+        $this->check(self::OTHER_PLACE_KEY, ['busy' => true]);
+        $this->check(self::OLD_KEY, ['claim' => true]);
+        $this->assertCount(3, $messages);
+        $this->assertStringContainsString('Từ chối giành quyền của '.self::OLD_KEY, $messages[2]);
+        $this->assertStringContainsString('chủ đang bận', $messages[2]);
     }
 
     #[Test]
