@@ -11,7 +11,9 @@ use App\Models\CtiUserRole;
 use App\Models\CustomerBlacklist;
 use App\Models\FreshdeskConfig;
 use App\Services\CtiAuth\BootstrapAdmin;
+use App\Services\CtiAuth\CtiPermissions;
 use App\Services\CtiAuth\CurrentTenant;
+use App\Services\CtiAuth\OwnCallScope;
 use App\Models\FreshdeskGroup;
 use App\Models\Group;
 use App\Services\AgentStatusDayReport;
@@ -115,14 +117,13 @@ class CallTicketController extends Controller
 
     /**
      * Lấy thông tin xác thực Freshdesk (Domain & API Key).
-     * Finding T10: ưu tiên cấu hình của tenant trong CSDL (groups.config); domain / key client gửi lên chỉ dùng khi tenant
-     * chưa cấu hình (ví dụ môi trường cũ). Domain client gửi còn bị CtiInputGuard giới hạn ở *.freshdesk.com hoặc tên miền riêng
-     * người vận hành cho phép, và api_key client gửi bị gỡ khỏi request.
+     * Finding T10: chỉ lấy domain và API key từ cấu hình của tenant trong CSDL (groups.config). Domain / key client gửi lên
+     * không bao giờ được dùng để gọi Freshdesk (không để client chỉ đường gửi API key của tenant sang domain khác);
+     * tenant chưa cấu hình thì trả domain / key rỗng để nơi gọi báo "Chưa cấu hình kết nối Freshdesk".
      */
     private function getFreshdeskCredentials(?Request $request = null, ?int $tenantId = null)
     {
         $reqDomain = $request ? ($request->input('domain') ?: $request->input('freshdesk_domain')) : null;
-        $reqApiKey = $request ? ($request->input('api_key') ?: $request->input('apiKey') ?: $request->input('freshdesk_api_key')) : null;
         $dbDomain = null;
         $dbKey = null;
 
@@ -145,24 +146,15 @@ class CallTicketController extends Controller
             \Log::warning('[CallTicket] Lỗi lấy thông tin Freshdesk từ tenant: '.$e->getMessage());
         }
 
-        if (! empty($dbDomain) && ! empty($reqDomain) && strcasecmp(rtrim((string) preg_replace('#^https?://#', '', (string) $dbDomain), '/'), (string) $reqDomain) !== 0) {
-            \Log::warning('[CallTicket] Domain Freshdesk client gửi khác cấu hình của tenant, dùng cấu hình của tenant', ['client' => $reqDomain]);
-        }
-        $finalDomain = $dbDomain ?: $reqDomain;
-        $finalKey = $dbKey ?: $reqApiKey;
-
-        if (! empty($finalDomain) && ! empty($finalKey)) {
-            return [
-                'domain' => preg_replace('#^https?://#', '', rtrim((string) $finalDomain, '/')),
-                'api_key' => trim((string) $finalKey),
-            ];
+        if (! empty($reqDomain) && strcasecmp(rtrim((string) preg_replace('#^https?://#', '', (string) $dbDomain), '/'), (string) $reqDomain) !== 0) {
+            \Log::warning('[CallTicket] Domain Freshdesk client gửi khác cấu hình của tenant, chỉ dùng cấu hình của tenant', ['client' => $reqDomain, 'tenant_configured' => ! empty($dbDomain)]);
         }
 
-        // Không gán cứng dữ liệu: Lấy động 100% từ request của client (iparams) hoặc CSDL hệ thống
-        return [
-            'domain' => $finalDomain ? preg_replace('#^https?://#', '', rtrim((string) $finalDomain, '/')) : null,
-            'api_key' => null,
-        ];
+        // Không gán cứng và không nhận từ client: lấy 100% từ cấu hình tenant trong CSDL
+        $domain = ! empty($dbDomain) ? preg_replace('#^https?://#', '', rtrim((string) $dbDomain, '/')) : null;
+        $apiKey = ! empty($dbKey) ? trim((string) $dbKey) : null;
+
+        return ['domain' => $domain, 'api_key' => $domain !== null ? $apiKey : null];
     }
 
     /**
@@ -314,6 +306,12 @@ class CallTicketController extends Controller
         $creds = $this->getFreshdeskCredentials($request);
         $domain = $creds['domain'];
         $apiKey = $creds['api_key'];
+        if (empty($domain) || empty($apiKey)) {
+            return response()->json([
+                'code' => 406,
+                'message' => 'Chưa cấu hình kết nối Freshdesk. Vui lòng báo Admin kiểm tra Cài đặt > Tenant & Kết nối.',
+            ], 406);
+        }
 
         $authHeader = 'Basic '.base64_encode(trim($apiKey).':X');
         $requestUrl = "https://{$domain}/api/v2/admin/groups?per_page=100";
@@ -1506,8 +1504,7 @@ class CallTicketController extends Controller
             return true;
         }
 
-        $ownExtension = trim((string) FreshdeskConfig::where('id', (int) $claims['sub'])
-            ->where('groupId', (int) ($claims['gid'] ?? 0))->value('extension'));
+        $ownExtension = OwnCallScope::ownExtension($claims);
         if ($ownExtension === '') {
             return false;
         }
@@ -1664,12 +1661,44 @@ class CallTicketController extends Controller
 
     private function recordingDeniedForTenant(string $uniqueId): ?JsonResponse
     {
-        if ($this->callBelongsToTenant($uniqueId)) {
-            return null;
-        }
-        \Log::warning("[Recording] Từ chối ghi âm {$uniqueId}: cuộc gọi không thuộc tenant ".CurrentTenant::fromToken());
+        if (! $this->callBelongsToTenant($uniqueId)) {
+            \Log::warning("[Recording] Từ chối ghi âm {$uniqueId}: cuộc gọi không thuộc tenant ".CurrentTenant::fromToken());
 
-        return response()->json(['code' => 404, 'message' => self::RECORDING_UNAVAILABLE], 404);
+            return response()->json(['code' => 404, 'message' => self::RECORDING_UNAVAILABLE], 404);
+        }
+        // Tài khoản chỉ có history.view_own (finding T11): chỉ nghe / tải ghi âm của cuộc gọi có chặng với máy nhánh của chính mình
+        if ($this->isOwnOnlyRecordingAccess() && ! $this->ownsCall($uniqueId)) {
+            \Log::warning("[Recording] Từ chối ghi âm {$uniqueId}: không phải cuộc gọi của máy nhánh tài khoản (history.view_own)");
+
+            return response()->json(['code' => 404, 'message' => self::RECORDING_UNAVAILABLE], 404);
+        }
+
+        return null;
+    }
+
+    /**
+     * Tài khoản chỉ được nghe ghi âm cuộc gọi của mình (không có tab.history / reports.view, chỉ history.view_own).
+     */
+    private function isOwnOnlyRecordingAccess(): bool
+    {
+        $claims = (array) request()->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+
+        return OwnCallScope::isOwnOnly($claims, OwnCallScope::FULL_RECORDING_SPEC);
+    }
+
+    /**
+     * Cuộc gọi có chặng với máy nhánh đang gán cho tài khoản trong token (kể cả máy được mời hội nghị / nhận chuyển).
+     * Chưa có CDR hoặc chưa có máy nhánh thì không chứng minh được nên từ chối.
+     */
+    private function ownsCall(string $uniqueId): bool
+    {
+        $claims = (array) request()->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        $ownExtension = OwnCallScope::ownExtension($claims);
+        if ($ownExtension === '') {
+            return false;
+        }
+
+        return $this->cdrLegsMatch($uniqueId, fn (): array => [$ownExtension => true]) === true;
     }
 
     private function findCdrRecord($uniqueId, $finalAgent = null, $callDate = null)
@@ -2856,9 +2885,13 @@ class CallTicketController extends Controller
         }
 
         // File OGG của CTI (recording-<uniqueid với "." đổi thành "_">-<mã kiểm tra>.ogg): kiểm tra cuộc gọi thuộc tenant (finding A3)
-        if (preg_match('/^recording-(\d+)_(\d+)(?:-[0-9a-f]+)?\.ogg$/', basename((string) $urlPath), $m) === 1
-            && ($denied = $this->recordingDeniedForTenant("{$m[1]}.{$m[2]}"))) {
+        $isCtiOgg = preg_match('/^recording-(\d+)_(\d+)(?:-[0-9a-f]+)?\.ogg$/', basename((string) $urlPath), $m) === 1;
+        if ($isCtiOgg && ($denied = $this->recordingDeniedForTenant("{$m[1]}.{$m[2]}"))) {
             return $denied;
+        }
+        // history.view_own (finding T11): URL không phải file OGG của CTI thì không suy ra được cuộc gọi, không chứng minh là của mình
+        if (! $isCtiOgg && $this->isOwnOnlyRecordingAccess()) {
+            return response()->json(['code' => 403, 'message' => self::RECORDING_UNAVAILABLE], 403);
         }
 
         if (empty($filename)) {
@@ -3196,19 +3229,19 @@ class CallTicketController extends Controller
                         'role_code' => 'cti_admin',
                         'role_name' => 'Admin',
                         'description' => 'Toàn quyền cấu hình máy nhánh, phân bổ vai trò, ma trận quyền và quản trị toàn bộ hệ thống tổng đài',
-                        'permissions' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings', 'tab.settings_view', 'monitoring.view', 'reports.view', 'admin.manage_users'],
+                        'permissions' => CtiPermissions::DEFAULTS['cti_admin'],
                     ],
                     [
                         'role_code' => 'cti_supervisor',
                         'role_name' => 'Supervisor',
                         'description' => 'Theo dõi giám sát trực tiếp Wallboard, tra cứu lịch sử, xem báo cáo hiệu suất và xem cấu hình máy nhánh',
-                        'permissions' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings_view', 'monitoring.view', 'reports.view'],
+                        'permissions' => CtiPermissions::DEFAULTS['cti_supervisor'],
                     ],
                     [
                         'role_code' => 'cti_agent',
                         'role_name' => 'Agent',
                         'description' => 'Tác nghiệp đàm thoại trên CTI Softphone WebRTC và màn hình chi tiết Ticket (Không truy cập Portal quản trị)',
-                        'permissions' => ['app.cti_softphone', 'app.ticket_top_nav'],
+                        'permissions' => CtiPermissions::DEFAULTS['cti_agent'],
                     ],
                 ];
             }
@@ -5897,6 +5930,17 @@ class CallTicketController extends Controller
                 $readStartDate = date('Y-m-d H:i:s', $startBoundTs - $edgeSpan);
                 $queryEndDate = date('Y-m-d H:i:s', max((int) strtotime((string) $queryEndDate), $endBoundTs) + $edgeSpan);
             }
+            // history.view_own (finding T11): tài khoản không có tab.history chỉ xem cuộc gọi của máy nhánh đang gán cho chính mình.
+            // Máy nhánh lấy từ token; máy nhánh / Agent / cột lọc client gửi bị thay hết, không tin giá trị client.
+            $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+            $ownOnlyExt = null;
+            if (OwnCallScope::isOwnOnly($claims)) {
+                $ownOnlyExt = OwnCallScope::ownExtension($claims);
+                if ($ownOnlyExt === '') {
+                    return response()->json(['code' => 403, 'message' => 'Tài khoản chưa được gán máy nhánh nên chưa có lịch sử cuộc gọi.'], 403);
+                }
+                $request->merge(['extensions' => [$ownOnlyExt], 'agent_id' => '', 'ext_filter' => '']);
+            }
             $filterDirection = $request->input('direction') ?: 'all';
             $filterStatus = $request->input('status') ?: 'all';
             $filterKeyword = trim((string) ($request->input('search') ?: $request->input('keyword') ?: ''));
@@ -5961,7 +6005,8 @@ class CallTicketController extends Controller
             $rawLimit = min(self::HISTORY_EXPORT_RAW_LIMIT, max(500, (int) ($request->input('raw_limit') ?: ($isExport ? self::HISTORY_EXPORT_RAW_LIMIT : self::HISTORY_VIEW_RAW_LIMIT))));
             $isCdrTruncated = false;
             $requestedExts = $request->input('extensions');
-            $queueOnlyNumbers = $this->queueOnlyScope($group, is_array($requestedExts) ? $requestedExts : []);
+            // Cuộc chỉ có chặng Queue (chưa đổ chuông máy nào) là của hàng đợi chứ không của một Agent: không thêm cho tài khoản chỉ xem cuộc của mình
+            $queueOnlyNumbers = $ownOnlyExt !== null ? [] : $this->queueOnlyScope($group, is_array($requestedExts) ? $requestedExts : []);
 
             foreach ($connections as $conn) {
                 try {

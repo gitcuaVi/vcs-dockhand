@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Managers;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\CtiAuth;
 use App\Models\FreshdeskConfig;
 use App\Models\FreshdeskGroup;
 use App\Models\Group;
@@ -10,6 +11,7 @@ use App\Services\CallbackCaseStore;
 use App\Services\CallbackTracker;
 use App\Services\CallReportAggregator;
 use App\Services\CallReportService;
+use App\Services\CtiAuth\OwnCallScope;
 use App\Services\ReportShifts;
 use App\Services\ReportTimeWindow;
 use Illuminate\Http\Request;
@@ -240,6 +242,27 @@ class CallReportController extends Controller
     }
 
     /**
+     * Danh sách chọn của tài khoản chỉ xem cuộc gọi của mình: chính Agent đó và máy nhánh đang gán.
+     *
+     * @param  array<string, mixed>  $claims
+     * @return array{agents: array<int, array{fd_user_id: string, name: string}>, extensions: array<int, string>}
+     */
+    private function ownFilterOptions(array $claims): array
+    {
+        $config = FreshdeskConfig::where('id', (int) ($claims['sub'] ?? 0))->where('groupId', (int) ($claims['gid'] ?? 0))->first(['fd_userId', 'fd_name', 'extension']);
+        if (! $config) {
+            return ['agents' => [], 'extensions' => []];
+        }
+        $fdUserId = trim((string) $config->fd_userId);
+        $extension = preg_replace('/\D/', '', (string) $config->extension);
+
+        return [
+            'agents' => $fdUserId === '' ? [] : [['fd_user_id' => $fdUserId, 'name' => trim((string) $config->fd_name) ?: $fdUserId]],
+            'extensions' => $extension === '' ? [] : [(string) $extension],
+        ];
+    }
+
+    /**
      * Danh sách chọn cho bộ lọc Agent / Máy nhánh của Lịch sử cuộc gọi và Tab Báo cáo (lấy động, không gán cứng)
      * Agent: toàn bộ Agent trong cấu hình Freshdesk của tenant + Agent từng có phiên làm việc (agent_status_logs)
      * Máy nhánh: máy nhánh đã gán cho Agent + máy nhánh từng dùng trong phiên làm việc
@@ -250,6 +273,11 @@ class CallReportController extends Controller
         $tenant = $this->resolveTenant($request);
         if (! $tenant) {
             return $this->error(403, 'Tenant không hợp lệ');
+        }
+        // history.view_own (finding T11): chỉ trả chính Agent và máy nhánh của tài khoản, không lộ danh sách đồng nghiệp
+        $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
+        if (OwnCallScope::isOwnOnly($claims, OwnCallScope::FULL_RECORDING_SPEC)) {
+            return $this->success($this->ownFilterOptions($claims));
         }
         try {
             $agents = [];

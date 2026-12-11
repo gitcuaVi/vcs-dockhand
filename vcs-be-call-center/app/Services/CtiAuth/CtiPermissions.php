@@ -13,9 +13,10 @@ final class CtiPermissions
     public const ROLE_AGENT = 'cti_agent';
 
     public const DEFAULTS = [
-        'cti_admin' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings', 'tab.settings_view', 'monitoring.view', 'reports.view', 'admin.manage_users'],
-        'cti_supervisor' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings_view', 'monitoring.view', 'reports.view'],
-        'cti_agent' => ['app.cti_softphone', 'app.ticket_top_nav'],
+        'cti_admin' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings', 'tab.settings_view', 'monitoring.view', 'reports.view', 'admin.manage_users', 'blacklist.manage'],
+        'cti_supervisor' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings_view', 'monitoring.view', 'reports.view', 'blacklist.manage'],
+        // history.view_own: Agent xem Lịch sử cuộc gọi của chính mình (OwnCallScope); môi trường mới nạp bằng db:seed có sẵn quyền này
+        'cti_agent' => ['app.cti_softphone', 'app.ticket_top_nav', 'history.view_own'],
     ];
 
     /**

@@ -1,0 +1,71 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\CtiAuth;
+
+use App\Models\CtiRole;
+use App\Models\FreshdeskConfig;
+
+/**
+ * Phạm vi "chỉ cuộc gọi của mình" của tab Lịch sử (quyền history.view_own, finding T11).
+ *
+ * Tài khoản có quyền xem đầy đủ (tab.history, hoặc reports.view với báo cáo) thấy mọi cuộc gọi của tenant như trước.
+ * Tài khoản chỉ có history.view_own bị ép về máy nhánh đang gán cho chính họ: máy nhánh lấy từ token (sub, gid),
+ * không lấy từ tham số client gửi. Không có token (xác thực tắt, rollback) thì không giới hạn như trước.
+ */
+final class OwnCallScope
+{
+    /** Xem Lịch sử cuộc gọi của chính mình (không gồm cuộc của Agent khác, không chặn số) */
+    public const PERM_VIEW_OWN = 'history.view_own';
+
+    /** Chặn / gỡ chặn số điện thoại (finding T2); vai trò có tab.history vẫn làm được như trước */
+    public const PERM_BLACKLIST = 'blacklist.manage';
+
+    /** Yêu cầu quyền cho các route Lịch sử: người xem đầy đủ hoặc người chỉ xem cuộc của mình */
+    public const HISTORY_ROUTE_SPEC = 'tab.history|'.self::PERM_VIEW_OWN;
+
+    /** Quyền xem đầy đủ cuộc gọi và ghi âm của tenant */
+    public const FULL_RECORDING_SPEC = 'tab.history|reports.view';
+
+    /**
+     * @param  array<string, mixed>  $claims
+     * @return array<int, string>
+     */
+    public static function granted(array $claims): array
+    {
+        $role = (string) ($claims['role'] ?? '');
+        $stored = CtiRole::findForTenant((int) ($claims['gid'] ?? 0), $role)?->permissions;
+
+        return CtiPermissions::resolve($role, $stored);
+    }
+
+    /**
+     * Tài khoản này chỉ được xem cuộc gọi của mình: có token nhưng không có quyền xem đầy đủ trong $fullAccessSpec.
+     *
+     * @param  array<string, mixed>  $claims
+     */
+    public static function isOwnOnly(array $claims, string $fullAccessSpec = 'tab.history'): bool
+    {
+        if (! isset($claims['sub'])) {
+            return false;
+        }
+
+        return ! CtiPermissions::allows(self::granted($claims), $fullAccessSpec);
+    }
+
+    /**
+     * Máy nhánh đang gán cho tài khoản trong token (rỗng nếu chưa gán).
+     *
+     * @param  array<string, mixed>  $claims
+     */
+    public static function ownExtension(array $claims): string
+    {
+        if (! isset($claims['sub'])) {
+            return '';
+        }
+
+        return trim((string) FreshdeskConfig::where('id', (int) $claims['sub'])
+            ->where('groupId', (int) ($claims['gid'] ?? 0))->value('extension'));
+    }
+}

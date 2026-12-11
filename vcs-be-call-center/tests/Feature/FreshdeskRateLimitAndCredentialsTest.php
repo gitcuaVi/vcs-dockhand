@@ -248,15 +248,16 @@ final class FreshdeskRateLimitAndCredentialsTest extends TestCase
     }
 
     #[Test]
-    public function client_values_are_used_only_when_the_tenant_has_no_freshdesk_config(): void
+    public function client_values_are_never_used_even_when_the_tenant_has_no_freshdesk_config(): void
     {
+        // Finding T10: không còn nhánh dùng domain / key client gửi khi tenant chưa cấu hình (nơi gọi báo "Chưa cấu hình kết nối Freshdesk")
         DB::table('groups')->where('id', 1)->update(['config' => null]);
 
         $withKey = $this->credentials(['domain' => 'legacy.freshdesk.com', 'api_key' => 'khoa-cu']);
         $domainOnly = $this->credentials(['domain' => 'legacy.freshdesk.com']);
 
-        $this->assertSame(['legacy.freshdesk.com', 'khoa-cu'], [$withKey['domain'], $withKey['api_key']]);
-        $this->assertSame(['legacy.freshdesk.com', null], [$domainOnly['domain'], $domainOnly['api_key']]);
+        $this->assertSame([null, null], [$withKey['domain'], $withKey['api_key']]);
+        $this->assertSame([null, null], [$domainOnly['domain'], $domainOnly['api_key']]);
     }
 
     #[Test]

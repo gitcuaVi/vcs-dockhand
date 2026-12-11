@@ -34,6 +34,10 @@ final class DatabaseSeederTest extends TestCase
         foreach (CtiPermissions::DEFAULTS as $code => $permissions) {
             $this->assertSame($permissions, json_decode($roles[$code], true));
         }
+        // Finding T11 / T2: môi trường mới có sẵn quyền Agent xem lịch sử của mình và quyền chặn số của Admin, Supervisor
+        $this->assertContains('history.view_own', json_decode($roles['cti_agent'], true));
+        $this->assertNotContains('tab.history', json_decode($roles['cti_agent'], true));
+        $this->assertContains('blacklist.manage', json_decode($roles['cti_supervisor'], true));
         foreach ([1, 2] as $tenantId) {
             $reasons = DB::table('cti_aux_reasons')->where('tenant_id', $tenantId)->orderBy('sort_order')->get();
             $this->assertSame(['LUNCH', 'WC', 'MEETING', 'TRAINING', 'ACW', 'OTHER'], $reasons->pluck('reason_code')->all());
