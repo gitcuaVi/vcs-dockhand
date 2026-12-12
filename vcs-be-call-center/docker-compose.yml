@@ -5,6 +5,9 @@
 # Trên Dockhand đặt đường dẫn compose là vcs-be-call-center/docker-compose.yml.
 # Mọi giá trị cấu hình lấy từ biến môi trường (khai trong Dockhand hoặc file .env cạnh compose).
 # Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
+# Chạy SONG SONG hai stack trên cùng máy chủ: đặt CTI_NAME_SUFFIX=-lap (hậu tố tên container), tên stack Dockhand khác,
+# API_PORT, MICTI_CTI_PORT_PUBLISH, MICTI_MONITOR_PORT_PUBLISH khác, CTI_BACKEND_TAG/MICTI_TAG khác (kẻo ghi đè image :latest),
+# và CTI_SCHEDULER_REPLICAS=0 (chỉ một stack được chạy lịch nền). Mặc định (không đặt gì) giữ nguyên hành vi cũ.
 
 name: vcs-callcenter
 
@@ -13,7 +16,7 @@ x-tz: &tz Asia/Ho_Chi_Minh
 services:
   mariadb:
     image: mariadb:11.8
-    container_name: vcs-mariadb
+    container_name: vcs-mariadb${CTI_NAME_SUFFIX:-}
     restart: always
     environment:
       TZ: *tz
@@ -39,7 +42,7 @@ services:
       context: .
       dockerfile: Dockerfile
     image: vcs/cti-backend:${CTI_BACKEND_TAG:-latest}
-    container_name: vcs-cti-backend
+    container_name: vcs-cti-backend${CTI_NAME_SUFFIX:-}
     restart: always
     depends_on:
       mariadb:
@@ -140,9 +143,12 @@ services:
   cti-scheduler:
     image: vcs/cti-backend:${CTI_BACKEND_TAG:-latest}
     pull_policy: never
-    container_name: vcs-cti-scheduler
+    container_name: vcs-cti-scheduler${CTI_NAME_SUFFIX:-}
     restart: always
     user: www-data
+    # 0 = không chạy lịch nền (stack chạy song song để thử, tránh tạo Ticket Freshdesk trùng với stack chính)
+    deploy:
+      replicas: ${CTI_SCHEDULER_REPLICAS:-1}
     depends_on:
       mariadb:
         condition: service_healthy
@@ -160,7 +166,7 @@ services:
 
   nginx-cti:
     image: nginx:1.27-alpine
-    container_name: vcs-nginx-cti
+    container_name: vcs-nginx-cti${CTI_NAME_SUFFIX:-}
     restart: always
     depends_on:
       - cti-backend
@@ -175,7 +181,7 @@ services:
     build:
       context: ./deploy/node-connector
     image: vcs/micti:${MICTI_TAG:-latest}
-    container_name: vcs-micti
+    container_name: vcs-micti${CTI_NAME_SUFFIX:-}
     restart: always
     depends_on:
       mariadb:
