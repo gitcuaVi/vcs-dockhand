@@ -1,0 +1,315 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use App\Http\Controllers\Managers\CallTicketController;
+use App\Services\Freshdesk\FreshdeskApi;
+use App\Services\RecordingNoteRetry;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\Test;
+use Tests\Support\BuildsMissedCallFixture;
+use Tests\TestCase;
+
+/**
+ * Finding T9: Private Note ghi âm lỗi thì lệnh calls:retry-recording-notes thử lại tối đa 6 lần.
+ * Tenant 1 dùng one.freshdesk.com. Freshdesk được giả bằng FakeFreshdeskCallTicketController.
+ */
+final class RecordingNoteRetryTest extends TestCase
+{
+    use BuildsMissedCallFixture;
+    use RefreshDatabase;
+
+    private const CALL = '9999000040.1';
+
+    private const DOMAIN = 'one.freshdesk.com';
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->setUpMissedCallFixture();
+        $this->addRetryColumns();
+        $this->registerSqliteLocks();
+        $this->controller->noteReplies = [];
+        $this->app->instance(CallTicketController::class, $this->controller);
+    }
+
+    /** Luồng tạo Ticket khóa theo cuộc gọi bằng GET_LOCK của MariaDB; SQLite của test không có hàm này */
+    private function registerSqliteLocks(): void
+    {
+        $pdo = DB::connection()->getPdo();
+        $grant = static fn (): int => 1;
+        if ($pdo instanceof \Pdo\Sqlite) {
+            $pdo->createFunction('GET_LOCK', $grant, 2);
+            $pdo->createFunction('RELEASE_LOCK', $grant, 1);
+        } elseif (method_exists($pdo, 'sqliteCreateFunction')) {
+            $pdo->sqliteCreateFunction('GET_LOCK', $grant, 2);
+            $pdo->sqliteCreateFunction('RELEASE_LOCK', $grant, 1);
+        }
+    }
+
+    private function addRetryColumns(): void
+    {
+        Schema::table('call_ticket_associations', function (Blueprint $t): void {
+            $t->string('recording_note_status', 16)->nullable();
+            $t->unsignedSmallInteger('recording_note_attempts')->default(0);
+            $t->dateTime('recording_note_next_at')->nullable();
+            $t->text('recording_note_payload')->nullable();
+            $t->string('recording_note_error', 255)->nullable();
+        });
+    }
+
+    /** Dòng đã được luồng gán Ticket đánh dấu chờ thử lại */
+    private function pendingRow(array $override = []): int
+    {
+        return (int) DB::table('call_ticket_associations')->insertGetId($override + [
+            'tenant_id' => 1, 'call_uniqueid' => self::CALL, 'ticket_id' => '777', 'customer_phone' => self::PHONE,
+            'status' => 'assigned', 'recording_note_status' => 'pending', 'recording_note_attempts' => 0,
+            'recording_note_next_at' => date('Y-m-d H:i:s', time() - 60),
+            'recording_note_payload' => json_encode(['note_body' => 'Khach hoi gia goi cuoc', 'agent_extension' => '2000', 'groupId' => 1]),
+        ]);
+    }
+
+    private function row(int $id): object
+    {
+        return DB::table('call_ticket_associations')->where('id', $id)->first();
+    }
+
+    private function runRetry(): void
+    {
+        $this->artisan('calls:retry-recording-notes')->assertSuccessful();
+    }
+
+    /** @return array<int, array{url: string, method: string, data: mixed}> */
+    private function noteRequests(): array
+    {
+        return $this->controller->requests('POST', '#/tickets/777/notes$#');
+    }
+
+    // ---------- đánh dấu lúc lỗi ----------
+
+    #[Test]
+    public function mark_pending_saves_state_and_what_the_note_needs(): void
+    {
+        DB::table('call_ticket_associations')->insert(['tenant_id' => 1, 'call_uniqueid' => self::CALL, 'ticket_id' => '777', 'customer_phone' => self::PHONE]);
+        $request = Request::create('/', 'POST', ['note_body' => 'Ghi chu cua Agent', 'agent_extension' => '2000', 'is_unanswered' => 'true', 'khong_can' => 'bo']);
+
+        RecordingNoteRetry::markPending(self::CALL, $request, 1);
+
+        $row = DB::table('call_ticket_associations')->first();
+        $this->assertSame('pending', $row->recording_note_status);
+        $this->assertSame(0, (int) $row->recording_note_attempts);
+        $this->assertGreaterThan(date('Y-m-d H:i:s'), $row->recording_note_next_at);
+        $payload = json_decode((string) $row->recording_note_payload, true);
+        $this->assertSame('Ghi chu cua Agent', $payload['note_body']);
+        $this->assertSame(1, $payload['groupId']);
+        $this->assertArrayNotHasKey('khong_can', $payload);
+    }
+
+    #[Test]
+    public function mark_pending_again_keeps_the_attempts_already_used(): void
+    {
+        $id = $this->pendingRow(['recording_note_attempts' => 3]);
+
+        RecordingNoteRetry::markPending(self::CALL, Request::create('/', 'POST', ['note_body' => 'moi']), 1);
+
+        $this->assertSame(3, (int) $this->row($id)->recording_note_attempts);
+    }
+
+    #[Test]
+    public function mark_pending_never_breaks_the_caller_when_columns_are_missing(): void
+    {
+        Schema::drop('call_ticket_associations');
+        Schema::create('call_ticket_associations', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('tenant_id')->default(0);
+            $t->string('call_uniqueid', 64);
+            $t->string('ticket_id')->nullable();
+        });
+        DB::table('call_ticket_associations')->insert(['tenant_id' => 1, 'call_uniqueid' => self::CALL, 'ticket_id' => '777']);
+
+        RecordingNoteRetry::markPending(self::CALL, Request::create('/', 'POST'), 1);
+        RecordingNoteRetry::markCreated(self::CALL, 1);
+        $this->artisan('calls:retry-recording-notes')->assertSuccessful();
+
+        $this->assertSame(1, DB::table('call_ticket_associations')->count());
+    }
+
+    #[Test]
+    public function create_ticket_and_assign_marks_pending_when_freshdesk_rejects_the_note(): void
+    {
+        $this->controller->noteReplies = [['code' => 500, 'data' => ['description' => 'loi gia lap']]];
+
+        $response = $this->controller->createTicketAndAssign(Request::create('/', 'POST', [
+            'call_uniqueid' => self::CALL, 'customer_phone' => self::PHONE, 'subject' => 'Thu nghiem',
+            'agent_extension' => '2000', 'note_body' => 'Khach hoi gia', 'groupId' => 1,
+        ]));
+
+        $this->assertSame(200, $response->getStatusCode());
+        $row = DB::table('call_ticket_associations')->where('call_uniqueid', self::CALL)->first();
+        $this->assertNotEmpty($row->ticket_id);
+        $this->assertEmpty($row->freshdesk_note_id);
+        $this->assertSame('pending', $row->recording_note_status);
+        $this->assertSame('Khach hoi gia', json_decode((string) $row->recording_note_payload, true)['note_body']);
+    }
+
+    #[Test]
+    public function create_ticket_and_assign_leaves_no_state_when_the_note_is_created(): void
+    {
+        $this->controller->createTicketAndAssign(Request::create('/', 'POST', [
+            'call_uniqueid' => self::CALL, 'customer_phone' => self::PHONE, 'subject' => 'Thu nghiem', 'groupId' => 1,
+        ]));
+
+        $row = DB::table('call_ticket_associations')->where('call_uniqueid', self::CALL)->first();
+        $this->assertSame('5001', $row->freshdesk_note_id);
+        $this->assertNull($row->recording_note_status);
+    }
+
+    // ---------- lệnh thử lại ----------
+
+    #[Test]
+    public function retry_creates_the_note_and_clears_the_state(): void
+    {
+        $id = $this->pendingRow();
+
+        $this->runRetry();
+
+        $row = $this->row($id);
+        $this->assertSame('5001', $row->freshdesk_note_id);
+        $this->assertSame('created', $row->recording_note_status);
+        $this->assertNull($row->recording_note_payload);
+        $this->assertCount(1, $this->noteRequests());
+        $this->assertStringContainsString('Khach hoi gia goi cuoc', (string) json_decode((string) $this->noteRequests()[0]['data'], true)['body']);
+    }
+
+    #[Test]
+    public function a_failed_retry_counts_one_attempt_and_waits_before_the_next(): void
+    {
+        $id = $this->pendingRow();
+        $this->controller->noteReplies = [['code' => 500, 'data' => []]];
+
+        $this->runRetry();
+
+        $row = $this->row($id);
+        $this->assertSame('pending', $row->recording_note_status);
+        $this->assertSame(1, (int) $row->recording_note_attempts);
+        $this->assertGreaterThan(date('Y-m-d H:i:s'), $row->recording_note_next_at);
+        $this->assertNotEmpty($row->recording_note_error);
+
+        $this->runRetry(); // chưa tới giờ hẹn: không gọi lại
+        $this->assertCount(1, $this->noteRequests());
+    }
+
+    #[Test]
+    public function it_gives_up_after_exactly_six_retries_and_alerts_once(): void
+    {
+        $id = $this->pendingRow();
+        $this->controller->noteReplies = array_fill(0, 10, ['code' => 500, 'data' => []]);
+        $errors = [];
+        Log::listen(static function ($event) use (&$errors): void {
+            if ($event->level === 'error' && str_contains((string) $event->message, 'CẦN GHI NOTE THỦ CÔNG')) {
+                $errors[] = $event->message;
+            }
+        });
+
+        for ($i = 0; $i < 9; $i++) {
+            DB::table('call_ticket_associations')->where('id', $id)->update(['recording_note_next_at' => date('Y-m-d H:i:s', time() - 5)]);
+            $this->runRetry();
+        }
+
+        $row = $this->row($id);
+        $this->assertCount(6, $this->noteRequests(), 'Đúng 6 lần thử lại, không hơn');
+        $this->assertSame('failed', $row->recording_note_status);
+        $this->assertSame(6, (int) $row->recording_note_attempts);
+        $this->assertCount(1, $errors, 'Cảnh báo cần xử lý tay đúng một lần');
+    }
+
+    #[Test]
+    public function rate_limit_postpones_without_using_an_attempt(): void
+    {
+        $id = $this->pendingRow(['recording_note_attempts' => 2]);
+        FreshdeskApi::markRateLimited(self::DOMAIN, 120);
+
+        $this->runRetry();
+
+        $row = $this->row($id);
+        $this->assertCount(0, $this->noteRequests(), 'Đang bị giới hạn thì không gọi Freshdesk');
+        $this->assertSame(2, (int) $row->recording_note_attempts);
+        $this->assertSame('pending', $row->recording_note_status);
+        $this->assertGreaterThan(date('Y-m-d H:i:s', time() + 60), $row->recording_note_next_at);
+    }
+
+    #[Test]
+    public function it_ignores_rows_that_were_never_marked_pending(): void
+    {
+        DB::table('call_ticket_associations')->insert(['tenant_id' => 1, 'call_uniqueid' => '9999000041.1', 'ticket_id' => '777', 'status' => 'assigned']);
+        $failed = $this->pendingRow(['recording_note_status' => 'failed', 'recording_note_attempts' => 6]);
+
+        $this->runRetry();
+
+        $this->assertCount(0, $this->noteRequests(), 'Dữ liệu cũ và dòng đã hết lượt không bị ghi Note');
+        $this->assertSame('failed', $this->row($failed)->recording_note_status);
+    }
+
+    #[Test]
+    public function it_does_not_create_a_second_note_when_one_already_exists(): void
+    {
+        $id = $this->pendingRow(['freshdesk_note_id' => '4444']);
+
+        $this->runRetry();
+
+        $this->assertCount(0, $this->noteRequests());
+        $this->assertSame('4444', $this->row($id)->freshdesk_note_id);
+        $this->assertSame('created', $this->row($id)->recording_note_status);
+    }
+
+    #[Test]
+    public function it_stops_when_the_ticket_was_unlinked_meanwhile(): void
+    {
+        $id = $this->pendingRow(['ticket_id' => null, 'status' => 'unlinked']);
+
+        $this->runRetry();
+
+        $this->assertCount(0, $this->noteRequests());
+        $this->assertSame('created', $this->row($id)->recording_note_status);
+    }
+
+    #[Test]
+    public function one_run_handles_at_most_the_batch_limit(): void
+    {
+        for ($i = 0; $i < RecordingNoteRetry::BATCH_LIMIT + 3; $i++) {
+            $this->pendingRow(['call_uniqueid' => '9999000050.'.$i]);
+        }
+
+        $this->runRetry();
+
+        $this->assertCount(RecordingNoteRetry::BATCH_LIMIT, $this->noteRequests());
+    }
+
+    #[Test]
+    public function two_processes_cannot_take_the_same_row(): void
+    {
+        $id = $this->pendingRow();
+        $row = $this->row($id);
+
+        $this->assertTrue(RecordingNoteRetry::claim($row, time()));
+        $this->assertFalse(RecordingNoteRetry::claim($row, time()), 'Dòng đang được xử lý thì tiến trình thứ hai bỏ qua');
+    }
+
+    #[Test]
+    public function the_command_is_scheduled_every_minute(): void
+    {
+        $events = collect($this->app->make(\Illuminate\Console\Scheduling\Schedule::class)->events())
+            ->filter(static fn ($event): bool => str_contains((string) $event->command, 'calls:retry-recording-notes'));
+
+        $this->assertCount(1, $events);
+        $this->assertSame('* * * * *', $events->first()->expression);
+        $this->assertTrue($events->first()->withoutOverlapping);
+    }
+}

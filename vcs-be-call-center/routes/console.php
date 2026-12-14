@@ -22,3 +22,6 @@ Schedule::command('agent-status:close-stale-calls --minutes=5')->everyMinute();
 
 // Bản sao Ticket đang mở + số điện thoại Contact từ Freshdesk (ADR-0020); không chạy chồng nếu lượt trước chưa xong
 Schedule::command('cti:fd-sync')->everyMinute()->withoutOverlapping(10);
+
+// Thử lại Private Note ghi âm đã lỗi khi gán Ticket (T9): tối đa 6 lần mỗi Note, 5 Note mỗi lượt
+Schedule::command('calls:retry-recording-notes')->everyMinute()->withoutOverlapping(10);

@@ -27,11 +27,23 @@ final class FakeFreshdeskCallTicketController extends CallTicketController
     /** Hành động chạy ngay trước khi "tạo Ticket" (giả lập tiến trình khác chen vào) */
     public ?\Closure $beforeTicketCreate = null;
 
+    /**
+     * Phản hồi lần lượt khi tạo Private Note (POST /tickets/{id}/notes); hết mảng thì Freshdesk nhận Note (201).
+     * null = giữ cách cũ: mọi yêu cầu không biết đều trả 404.
+     *
+     * @var array<int, array<string, mixed>>|null
+     */
+    public ?array $noteReplies = null;
+
     private int $nextTicketId = 9001;
 
     protected function executeCurl($url, $method, $data, $headers)
     {
         $this->calls[] = ['url' => (string) $url, 'method' => (string) $method, 'data' => $data];
+
+        if ($this->noteReplies !== null && $method === 'POST' && preg_match('#/tickets/\d+/notes$#', (string) $url) === 1) {
+            return array_shift($this->noteReplies) ?? ['code' => 201, 'data' => ['id' => 5001]];
+        }
 
         if ($method === 'GET' && str_contains((string) $url, '/contacts?')) {
             return ['code' => 200, 'data' => []];

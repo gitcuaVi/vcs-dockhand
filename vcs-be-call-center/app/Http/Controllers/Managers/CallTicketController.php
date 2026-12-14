@@ -29,6 +29,7 @@ use App\Services\Freshdesk\FreshdeskKey;
 use App\Services\HotdeskAgentResolver;
 use App\Services\PhoneMask;
 use App\Services\RecordingConverter;
+use App\Services\RecordingNoteRetry;
 use App\Services\ReportTimeWindow;
 use App\Services\SupervisorConferenceResolver;
 use App\Services\WorkforceCallSessionAggregator;
@@ -738,6 +739,9 @@ class CallTicketController extends Controller
                 if (! empty($noteId)) {
                     $record->freshdesk_note_id = (string) $noteId;
                     $record->save();
+                    RecordingNoteRetry::markCreated($uniqueId, (int) $record->tenant_id);
+                } else {
+                    RecordingNoteRetry::markPending($uniqueId, $request, (int) $record->tenant_id);
                 }
             } else {
                 \Log::info("[CallTicket] Cuộc gọi {$uniqueId} đã có Freshdesk Note ID {$record->freshdesk_note_id} kèm ghi âm, bỏ qua tạo note trùng.");
@@ -1002,6 +1006,11 @@ class CallTicketController extends Controller
                     }
                 }
                 $existing->save();
+                if (empty($existing->freshdesk_note_id)) {
+                    RecordingNoteRetry::markPending($uniqueId, $request, (int) $existing->tenant_id);
+                } elseif (isset($noteId) && ! empty($noteId)) {
+                    RecordingNoteRetry::markCreated($uniqueId, (int) $existing->tenant_id);
+                }
                 $existing = $existing->fresh() ?: $existing;
 
                 return response([
@@ -1079,6 +1088,8 @@ class CallTicketController extends Controller
             if (! empty($noteId)) {
                 $record->freshdesk_note_id = (string) $noteId;
                 $record->save();
+            } else {
+                RecordingNoteRetry::markPending($uniqueId, $request, (int) $record->tenant_id);
             }
             $record = $record->fresh() ?: $record;
 
@@ -2289,7 +2300,31 @@ class CallTicketController extends Controller
      * Upload Private Note chứa thông tin cuộc gọi và đính kèm OGG (nếu có) vào Freshdesk Ticket
      * Đảm bảo: Thông tin cuộc gọi luôn được lưu vào Private Note ngay cả khi chuyển đổi OGG lỗi
      */
-    private function addRecordingNoteToTicket($ticketId, $uniqueId, Request $request, $directRecordingUrl = null)
+    /**
+     * Thử lại Private Note ghi âm đã lỗi (lệnh calls:retry-recording-notes, finding T9).
+     * Dựng lại yêu cầu từ dữ liệu đã lưu lúc lỗi; Freshdesk lấy theo đúng tenant của dòng, không theo token.
+     *
+     * @param  array<string, mixed>  $payload  dữ liệu yêu cầu gán Ticket đã lưu (RecordingNoteRetry::markPending)
+     * @return array{note_id: ?string, rate_limited_for: int}  rate_limited_for > 0: Freshdesk đang giới hạn, chưa gọi hoặc bị 429
+     */
+    public function retryRecordingNote(string $ticketId, string $uniqueId, array $payload, int $tenantId): array
+    {
+        $domain = (string) ($this->getFreshdeskCredentials(null, $tenantId)['domain'] ?? '');
+        $waiting = $domain !== '' ? FreshdeskApi::rateLimitedFor($domain) : 0;
+        if ($waiting > 0) {
+            return ['note_id' => null, 'rate_limited_for' => $waiting];
+        }
+
+        $request = Request::create('/', 'POST', $payload + ['groupId' => $tenantId]);
+        $noteId = $this->addRecordingNoteToTicket($ticketId, $uniqueId, $request, $payload['recording_url'] ?? null, $tenantId);
+        if (! empty($noteId)) {
+            return ['note_id' => (string) $noteId, 'rate_limited_for' => 0];
+        }
+
+        return ['note_id' => null, 'rate_limited_for' => $domain !== '' ? FreshdeskApi::rateLimitedFor($domain) : 0];
+    }
+
+    private function addRecordingNoteToTicket($ticketId, $uniqueId, Request $request, $directRecordingUrl = null, ?int $tenantId = null)
     {
         $converter = new RecordingConverter;
         $tempFiles = [];
@@ -2297,7 +2332,7 @@ class CallTicketController extends Controller
 
         try {
             // 1. Lấy Freshdesk credentials
-            $creds = $this->getFreshdeskCredentials($request);
+            $creds = $this->getFreshdeskCredentials($request, $tenantId);
             $domain = $creds['domain'];
             $apiKey = $creds['api_key'];
 
