@@ -24,11 +24,14 @@ final class PhoneMask
         return (bool) config('app.log_mask_phone', true);
     }
 
-    /** Che một số điện thoại; số quá ngắn (không đủ để nhận ra) che toàn bộ */
-    public static function mask(?string $phone): string
+    /**
+     * Che một số điện thoại; số quá ngắn (không đủ để nhận ra) che toàn bộ.
+     * $force = true: che bất kể công tắc CTI_LOG_MASK_PHONE (dành cho API trả dữ liệu ra ngoài máy chủ).
+     */
+    public static function mask(?string $phone, bool $force = false): string
     {
         $phone = (string) $phone;
-        if ($phone === '' || ! self::enabled()) {
+        if ($phone === '' || (! $force && ! self::enabled())) {
             return $phone;
         }
         $prefix = str_starts_with($phone, '+') ? '+' : '';
@@ -41,16 +44,19 @@ final class PhoneMask
         return $prefix.str_repeat('*', $length - self::VISIBLE_DIGITS).substr($digits, -self::VISIBLE_DIGITS);
     }
 
-    /** Che mọi số điện thoại nằm trong một đoạn văn bản (ví dụ JSON gửi / nhận Freshdesk đưa vào log) */
-    public static function scrub(string $text): string
+    /**
+     * Che mọi số điện thoại nằm trong một đoạn văn bản (ví dụ JSON gửi / nhận Freshdesk đưa vào log).
+     * $force = true: che bất kể công tắc CTI_LOG_MASK_PHONE.
+     */
+    public static function scrub(string $text, bool $force = false): string
     {
-        if ($text === '' || ! self::enabled()) {
+        if ($text === '' || (! $force && ! self::enabled())) {
             return $text;
         }
 
         return (string) preg_replace_callback(
             self::PHONE_IN_TEXT,
-            static fn (array $m): string => self::mask($m[1].$m[2]),
+            static fn (array $m): string => self::mask($m[1].$m[2], true),
             $text
         );
     }

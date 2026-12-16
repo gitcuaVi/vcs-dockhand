@@ -122,6 +122,18 @@ final class RetryStatusApiTest extends TestCase
     }
 
     #[Test]
+    public function totals_are_always_an_object_even_when_empty(): void
+    {
+        $empty = (string) $this->getJson(self::URL, $this->headers())->assertOk()->getContent();
+        $this->assertStringContainsString('"totals":{}', $empty);
+        $this->assertStringNotContainsString('"totals":[]', $empty);
+
+        $this->pendingTicket('9999000069.1');
+        $filled = (string) $this->getJson(self::URL.'?type=ticket', $this->headers())->assertOk()->getContent();
+        $this->assertStringContainsString('"totals":{"pending":1}', $filled);
+    }
+
+    #[Test]
     public function only_shows_rows_of_the_tenant_in_the_token(): void
     {
         $this->pendingTicket('9999000072.1', 1);
@@ -140,6 +152,34 @@ final class RetryStatusApiTest extends TestCase
         $this->pendingTicket('9999000074.1');
 
         $this->assertStringNotContainsString(self::PHONE, (string) $this->getJson(self::URL.'?status=all', $this->headers())->assertOk()->getContent());
+    }
+
+    #[Test]
+    public function phone_numbers_inside_the_stored_error_text_are_masked_too(): void
+    {
+        // Freshdesk đôi khi nhắc số điện thoại trong thông báo lỗi (ví dụ trùng Contact)
+        $this->row('9999000084.1', ['missed_ticket_status' => 'pending', 'missed_ticket_attempts' => 2, 'missed_ticket_next_at' => date('Y-m-d H:i:s', time() + 60), 'missed_ticket_error' => 'HTTP 409: phone '.self::PHONE.' has already been taken']);
+        $this->row('9999000085.1', ['ticket_id' => '5', 'recording_note_status' => 'pending', 'recording_note_attempts' => 1, 'recording_note_next_at' => date('Y-m-d H:i:s', time() + 60), 'recording_note_error' => 'Loi so +84901234567 sai']);
+
+        $content = (string) $this->getJson(self::URL, $this->headers())->assertOk()->getContent();
+
+        $this->assertStringNotContainsString(self::PHONE, $content);
+        $this->assertStringNotContainsString('84901234567', $content);
+        $this->assertStringContainsString('*******567', $content, 'Vẫn giữ 3 số cuối để đối chiếu');
+        $this->assertStringContainsString('has already been taken', $content, 'Phần còn lại của thông báo lỗi giữ nguyên');
+    }
+
+    #[Test]
+    public function masking_stays_on_for_the_api_even_when_the_log_masking_switch_is_off(): void
+    {
+        config(['app.log_mask_phone' => false]);
+        $this->row('9999000086.1', ['missed_ticket_status' => 'pending', 'missed_ticket_attempts' => 2, 'missed_ticket_next_at' => date('Y-m-d H:i:s', time() + 60), 'missed_ticket_error' => 'phone '.self::PHONE.' trung']);
+        $this->writeLog(['cuoc 9999000086.1 so '.self::PHONE.' loi']);
+
+        $content = (string) $this->getJson(self::URL.'?log_lines=10', $this->headers())->assertOk()->getContent();
+
+        $this->assertStringNotContainsString(self::PHONE, $content);
+        $this->assertStringContainsString('*******567', $content);
     }
 
     #[Test]

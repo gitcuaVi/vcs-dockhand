@@ -43,20 +43,35 @@ final class RetryStatusController extends Controller
         $tenantId = $this->tenantId($request);
         $type = (string) $request->query('type', 'all');
         $status = (string) $request->query('status', 'open');
-        $hours = (int) $request->query('hours', 24);
-        $logLines = (int) $request->query('log_lines', 0);
+        $hours = (int) $request->query('hours', '24');
+        $logLines = (int) $request->query('log_lines', '0');
 
         $data = [
             'generated_at' => date('Y-m-d H:i:s'),
             'max_retries' => RetrySchedule::MAX_RETRIES,
             'schedule_seconds' => RetrySchedule::DELAYS_SECONDS,
-            'items' => RetryStatusReport::collect($tenantId, $type, $status, $hours, (int) $request->query('limit', 50)),
+            'items' => $this->withObjectTotals(RetryStatusReport::collect($tenantId, $type, $status, $hours, (int) $request->query('limit', '50'))),
         ];
         if ($logLines > 0) {
             $data['log'] = ['lines' => MissedTicketAlertLog::tail(RetryStatusReport::callIds($tenantId, $hours), $logLines)];
         }
 
         return response()->json(['code' => 200, 'data' => $data]);
+    }
+
+    /**
+     * "totals" luôn là đối tượng JSON: mảng PHP rỗng sẽ thành [] còn có dữ liệu thành {...}, client đọc totals.pending dễ lỗi.
+     *
+     * @param  array<string, array<string, mixed>>  $items
+     * @return array<string, array<string, mixed>>
+     */
+    private function withObjectTotals(array $items): array
+    {
+        foreach ($items as $key => $item) {
+            $items[$key]['totals'] = (object) $item['totals'];
+        }
+
+        return $items;
     }
 
     private function tenantId(Request $request): int

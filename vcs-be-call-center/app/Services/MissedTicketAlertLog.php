@@ -35,7 +35,7 @@ final class MissedTicketAlertLog
         foreach (self::files() as $file) {
             foreach (array_reverse(self::lastLines($file)) as $line) {
                 if (self::mentionsAny($line, $wanted)) {
-                    $newestFirst[] = PhoneMask::scrub($line);
+                    $newestFirst[] = PhoneMask::scrub($line, true);
                     if (count($newestFirst) >= $maxLines) {
                         break 2;
                     }

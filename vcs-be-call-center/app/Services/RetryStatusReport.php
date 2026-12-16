@@ -79,7 +79,8 @@ final class RetryStatusReport
                 'retries_used' => self::retriesUsed((int) $row->attempts, $kind['countsFirstTry']),
                 'max_retries' => RetrySchedule::MAX_RETRIES,
                 'next_at' => $row->next_at ?: null,
-                'error' => $row->error !== null && $row->error !== '' ? (string) $row->error : null,
+                // Lỗi của Freshdesk đôi khi nhắc số điện thoại: luôn che, kể cả khi công tắc che số trong log đã tắt
+                'error' => $row->error !== null && $row->error !== '' ? PhoneMask::scrub((string) $row->error, true) : null,
                 'updated_at' => $row->updated_at,
             ])->all();
         }
