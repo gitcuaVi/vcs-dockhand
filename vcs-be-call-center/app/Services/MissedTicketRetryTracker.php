@@ -5,26 +5,40 @@ declare(strict_types=1);
 namespace App\Services;
 
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 /**
  * Thử lại tạo Ticket cuộc gọi nhỡ khi Freshdesk lỗi và ghi log cảnh báo riêng (kênh missed_ticket_alerts).
  *
- * - Lần đầu lỗi: ghi WARNING "lần 1/6", lệnh calls:sync-missed-tickets thử lại sau.
- * - Thử lại tối đa MAX_RETRIES lần, mỗi lần cách lần trước ít nhất RETRY_INTERVAL_SECONDS (~25 phút cho 5 lần).
+ * - Lần đầu lỗi: ghi WARNING "lần 1/7", lệnh calls:sync-missed-tickets thử lại sau.
+ * - Thử lại tối đa MAX_RETRIES lần, giãn cách tăng dần theo RetrySchedule (cùng lịch với Private Note ghi âm).
+ * - Freshdesk đang giới hạn (429): hoãn tới hết thời gian chờ, không tính vào số lần thử.
  * - Thử lại được: ghi INFO "đã tạo được Ticket #X sau N lần".
  * - Hết lượt: ghi ERROR "CẦN TẠO TICKET THỦ CÔNG" một lần duy nhất.
  * - Chỉ xét cuộc nhỡ trong LOOKBACK_SECONDS gần nhất (không thử lại hàng loạt cuộc cũ).
  *
- * Số lần thử lưu cache (mất khi tạo lại container): khi đó cuộc đang dở được tính lại từ lần 1, không bị bỏ sót.
+ * Trạng thái lưu ở các cột missed_ticket_* của call_ticket_associations nên không mất khi tạo lại container
+ * và xem được bằng lệnh calls:retry-status. Chưa chạy migration (chưa có cột) thì dùng cache như trước: mất khi tạo lại
+ * container, khi đó cuộc đang dở được tính lại từ lần 1, không bị bỏ sót.
  */
 final class MissedTicketRetryTracker
 {
-    public const MAX_RETRIES = 5;
-
-    public const RETRY_INTERVAL_SECONDS = 300;
+    public const MAX_RETRIES = RetrySchedule::MAX_RETRIES;
 
     public const LOOKBACK_SECONDS = 7200;
+
+    public const TABLE = 'call_ticket_associations';
+
+    public const STATUS_PENDING = 'pending';
+
+    public const STATUS_CREATED = 'created';
+
+    public const STATUS_FAILED = 'failed';
+
+    private const ERROR_MAX_LENGTH = 250;
 
     public const LOG_CHANNEL = 'missed_ticket_alerts';
 
@@ -43,11 +57,21 @@ final class MissedTicketRetryTracker
     }
 
     /**
-     * Đến lượt thử lại chưa: còn lượt và đã cách lần trước đủ khoảng chờ
+     * Đến lượt thử lại chưa: còn lượt và đã cách lần trước đủ khoảng chờ theo lịch (RetrySchedule)
      */
     public static function isDue(int $attempts, int $lastAttemptTs, int $now): bool
     {
-        return $attempts < self::maxAttempts() && ($now - $lastAttemptTs) >= self::RETRY_INTERVAL_SECONDS;
+        return $attempts < self::maxAttempts() && ($now - $lastAttemptTs) >= RetrySchedule::delayAfter($attempts - 1);
+    }
+
+    /** Đã có các cột missed_ticket_* chưa (chưa chạy migration thì dùng cache) */
+    public static function columnsExist(): bool
+    {
+        try {
+            return Schema::hasColumn(self::TABLE, 'missed_ticket_status');
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     public static function isExhausted(int $attempts): bool
@@ -71,17 +95,52 @@ final class MissedTicketRetryTracker
     }
 
     /**
+     * Trạng thái thử lại của một dòng call_ticket_associations: đọc cột missed_ticket_* nếu dòng đã được đánh dấu,
+     * chưa thì như state() (cache / dòng lỗi từ trước khi có cột: coi như đã thử 1 lần lúc $fallbackLastTs).
+     * "last" suy ra từ giờ hẹn để isDue() dùng chung một công thức.
+     *
+     * @return array{attempts: int, last: int, alerted: bool}
+     */
+    public function stateOfRow(object $row, int $fallbackLastTs): array
+    {
+        if (! isset($row->missed_ticket_status)) {
+            return $this->state((string) $row->call_uniqueid, $fallbackLastTs);
+        }
+
+        $attempts = (int) ($row->missed_ticket_attempts ?? 0);
+        $nextTs = empty($row->missed_ticket_next_at) ? 0 : (int) strtotime((string) $row->missed_ticket_next_at);
+
+        return [
+            'attempts' => $attempts,
+            'last' => $nextTs > 0 ? $nextTs - RetrySchedule::delayAfter(max($attempts, 1) - 1) : $fallbackLastTs,
+            'alerted' => $row->missed_ticket_status === self::STATUS_FAILED,
+        ];
+    }
+
+    /**
      * Ghi nhận 1 lần tạo Ticket lỗi; hết lượt thì cảnh báo cần xử lý tay (1 lần)
      *
-     * @param  array  $call  call_uniqueid, customer_phone, call_time, queue
+     * Freshdesk giới hạn (429, $retryAfter > 0) ở một lần THỬ LẠI: hoãn tới hết thời gian chờ và không tính lần thử.
+     * Lỗi 429 ở lần tạo đầu vẫn tính là lần thứ 1 (chưa có Ticket nào), nhưng lần sau chờ ít nhất bằng Retry-After.
+     *
+     * @param  array  $call  call_uniqueid, customer_phone, call_time, queue (và tenant_id / process_tenant nếu có)
      * @param  int  $previousAttempts  số lần đã thử trước lần này (cuộc mới = 0)
+     * @param  int  $retryAfter  giây Freshdesk yêu cầu chờ khi trả 429, 0 nếu không phải 429
      */
-    public function recordFailure(array $call, int $previousAttempts, string $detail, int $now): void
+    public function recordFailure(array $call, int $previousAttempts, string $detail, int $now, int $retryAfter = 0): void
     {
         $callId = (string) $call['call_uniqueid'];
+
+        if ($retryAfter > 0 && $previousAttempts >= 1) {
+            $this->recordRateLimited($call, $previousAttempts, $detail, $now, $retryAfter);
+
+            return;
+        }
+
         $attempts = $previousAttempts + 1;
-        $alerted = $this->state($callId, $now)['alerted'];
+        $alerted = $this->isAlerted($call, $now);
         $context = self::context($call, $attempts, $detail);
+        $nextTs = null;
 
         if (self::isExhausted($attempts)) {
             if (! $alerted) {
@@ -89,14 +148,15 @@ final class MissedTicketRetryTracker
             }
             $alerted = true;
         } else {
-            $next = date('H:i', $now + self::RETRY_INTERVAL_SECONDS);
+            $wait = max(RetrySchedule::delayAfter($attempts - 1), $retryAfter > 0 ? RetrySchedule::rateLimitWait($retryAfter) : 0);
+            $nextTs = $now + $wait;
             Log::channel(self::LOG_CHANNEL)->warning(
-                "Tạo Ticket cuộc nhỡ {$callId} lỗi (lần {$attempts}/".self::maxAttempts()."), thử lại sau {$next}",
+                "Tạo Ticket cuộc nhỡ {$callId} lỗi (lần {$attempts}/".self::maxAttempts().'), thử lại sau '.date('H:i', $nextTs),
                 $context
             );
         }
 
-        Cache::put(self::CACHE_PREFIX.$callId, ['attempts' => $attempts, 'last' => $now, 'alerted' => $alerted], self::CACHE_TTL_SECONDS);
+        $this->store($call, $attempts, $nextTs, $alerted ? self::STATUS_FAILED : self::STATUS_PENDING, $detail, $now);
     }
 
     /**
@@ -109,6 +169,11 @@ final class MissedTicketRetryTracker
         $ticketText = $ticketId ? "Ticket #{$ticketId}" : 'xử lý xong (không cần Ticket mới)';
         Log::channel(self::LOG_CHANNEL)->info("Cuộc nhỡ {$callId} đã {$ticketText} ở lần thử thứ ".($previousAttempts + 1), $context);
         Cache::forget(self::CACHE_PREFIX.$callId);
+        $this->updateRow($call, [
+            'missed_ticket_status' => self::STATUS_CREATED,
+            'missed_ticket_next_at' => null,
+            'missed_ticket_error' => null,
+        ], onlyMarked: true);
     }
 
     /**
@@ -117,11 +182,98 @@ final class MissedTicketRetryTracker
     public function markExhaustedAlert(array $call, int $attempts, int $lastAttemptTs): void
     {
         $callId = (string) $call['call_uniqueid'];
-        if ($this->state($callId, $lastAttemptTs)['alerted']) {
+        if ($this->isAlerted($call, $lastAttemptTs)) {
             return;
         }
         self::logManualAlert($callId, $attempts, self::context($call, $attempts, ''));
-        Cache::put(self::CACHE_PREFIX.$callId, ['attempts' => $attempts, 'last' => $lastAttemptTs, 'alerted' => true], self::CACHE_TTL_SECONDS);
+        $this->store($call, $attempts, null, self::STATUS_FAILED, '', $lastAttemptTs);
+    }
+
+    /** Freshdesk đang giới hạn: hoãn lần thử lại tới hết thời gian chờ, giữ nguyên số lần đã thử */
+    private function recordRateLimited(array $call, int $attempts, string $detail, int $now, int $retryAfter): void
+    {
+        $callId = (string) $call['call_uniqueid'];
+        $wait = RetrySchedule::rateLimitWait($retryAfter);
+        Log::channel(self::LOG_CHANNEL)->info(
+            "Freshdesk đang giới hạn, hoãn thử lại Ticket cuộc nhỡ {$callId} {$wait} giây (không tính lần thử)",
+            self::context($call, $attempts, $detail)
+        );
+        $this->store($call, $attempts, $now + $wait, self::STATUS_PENDING, $detail, $now);
+    }
+
+    /** Cuộc đã được cảnh báo "cần tạo Ticket thủ công" chưa */
+    private function isAlerted(array $call, int $fallbackTs): bool
+    {
+        if (self::columnsExist()) {
+            $row = $this->rowQuery($call)->first(['missed_ticket_status']);
+            if ($row !== null && $row->missed_ticket_status !== null) {
+                return $row->missed_ticket_status === self::STATUS_FAILED;
+            }
+        }
+
+        return $this->state((string) $call['call_uniqueid'], $fallbackTs)['alerted'];
+    }
+
+    /**
+     * Lưu trạng thái sau một lần lỗi / hoãn: vào DB nếu có cột, không thì cache.
+     * Cache không có giờ hẹn nên lưu "last" = giờ hẹn trừ khoảng chờ của lần này, để isDue() dùng chung công thức.
+     */
+    private function store(array $call, int $attempts, ?int $nextTs, string $status, string $detail, int $now): void
+    {
+        if (self::columnsExist()) {
+            $values = [
+                'missed_ticket_status' => $status,
+                'missed_ticket_attempts' => $attempts,
+                'missed_ticket_next_at' => $nextTs === null ? null : date('Y-m-d H:i:s', $nextTs),
+            ];
+            if ($detail !== '') {
+                $values['missed_ticket_error'] = mb_substr($detail, 0, self::ERROR_MAX_LENGTH);
+            }
+            $this->updateRow($call, $values);
+
+            return;
+        }
+
+        $last = $nextTs === null ? $now : $nextTs - RetrySchedule::delayAfter(max($attempts, 1) - 1);
+        Cache::put(
+            self::CACHE_PREFIX.$call['call_uniqueid'],
+            ['attempts' => $attempts, 'last' => $last, 'alerted' => $status === self::STATUS_FAILED],
+            self::CACHE_TTL_SECONDS
+        );
+    }
+
+    /**
+     * Cập nhật dòng liên kết của cuộc nhỡ. Không bao giờ ném lỗi: việc theo dõi không được làm hỏng luồng tạo Ticket.
+     *
+     * @param  array<string, mixed>  $values
+     * @param  bool  $onlyMarked  chỉ dòng đã được đánh dấu (missed_ticket_status không rỗng)
+     */
+    private function updateRow(array $call, array $values, bool $onlyMarked = false): void
+    {
+        try {
+            if (! self::columnsExist()) {
+                return;
+            }
+            $query = $this->rowQuery($call);
+            if ($onlyMarked) {
+                $query->whereNotNull('missed_ticket_status');
+            }
+            $query->update($values);
+        } catch (Throwable $e) {
+            Log::warning("[MissedTicketRetryTracker] Không lưu được trạng thái thử lại cuộc nhỡ {$call['call_uniqueid']}: ".$e->getMessage());
+        }
+    }
+
+    /** Dòng liên kết của cuộc nhỡ; có tenant (đa tenant hoặc dòng thử lại) thì chỉ dòng của tenant đó */
+    private function rowQuery(array $call): \Illuminate\Database\Query\Builder
+    {
+        $query = DB::table(self::TABLE)->where('call_uniqueid', (string) $call['call_uniqueid']);
+        $tenantId = (int) ($call['process_tenant'] ?? $call['tenant_id'] ?? 0);
+        if ($tenantId > 0) {
+            $query->where('tenant_id', $tenantId);
+        }
+
+        return $query;
     }
 
     /**

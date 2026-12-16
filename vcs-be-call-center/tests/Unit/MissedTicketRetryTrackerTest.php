@@ -33,16 +33,20 @@ class MissedTicketRetryTrackerTest extends TestCase
 
     public function test_retry_due_only_after_interval_and_while_attempts_remain(): void
     {
-        $this->assertFalse(MissedTicketRetryTracker::isDue(1, self::NOW - 60, self::NOW));
-        $this->assertTrue(MissedTicketRetryTracker::isDue(1, self::NOW - MissedTicketRetryTracker::RETRY_INTERVAL_SECONDS, self::NOW));
-        $this->assertTrue(MissedTicketRetryTracker::isDue(5, self::NOW - 3600, self::NOW));
-        $this->assertFalse(MissedTicketRetryTracker::isDue(6, self::NOW - 3600, self::NOW));
-        $this->assertTrue(MissedTicketRetryTracker::isExhausted(6));
+        // Lần thử lại thứ 1 chờ 30 giây, thứ 2 chờ 60 giây... theo RetrySchedule
+        $this->assertFalse(MissedTicketRetryTracker::isDue(1, self::NOW - 29, self::NOW));
+        $this->assertTrue(MissedTicketRetryTracker::isDue(1, self::NOW - 30, self::NOW));
+        $this->assertFalse(MissedTicketRetryTracker::isDue(2, self::NOW - 59, self::NOW));
+        $this->assertTrue(MissedTicketRetryTracker::isDue(2, self::NOW - 60, self::NOW));
+        $this->assertTrue(MissedTicketRetryTracker::isDue(6, self::NOW - 3600, self::NOW));
+        $this->assertFalse(MissedTicketRetryTracker::isDue(7, self::NOW - 3600, self::NOW));
+        $this->assertTrue(MissedTicketRetryTracker::isExhausted(7));
+        $this->assertFalse(MissedTicketRetryTracker::isExhausted(6));
     }
 
     public function test_first_failure_logs_warning_and_counts_one_attempt(): void
     {
-        $this->channel->shouldReceive('warning')->once()->with(Mockery::pattern('/lần 1\/6/'), Mockery::on(fn ($ctx) => $ctx['loi'] === 'Freshdesk quá hạn mức (429)' && $ctx['so_khach'] === '*******563'));
+        $this->channel->shouldReceive('warning')->once()->with(Mockery::pattern('/lần 1\/7/'), Mockery::on(fn ($ctx) => $ctx['loi'] === 'Freshdesk quá hạn mức (429)' && $ctx['so_khach'] === '*******563'));
 
         (new MissedTicketRetryTracker)->recordFailure($this->call, 0, 'Freshdesk quá hạn mức (429)', self::NOW);
 
@@ -54,12 +58,12 @@ class MissedTicketRetryTrackerTest extends TestCase
 
     public function test_last_failure_alerts_manual_ticket_once(): void
     {
-        $this->channel->shouldReceive('error')->once()->with(Mockery::pattern('/CẦN TẠO TICKET THỦ CÔNG.*\*\*\*\*\*\*\*563.*6 lần/'), Mockery::any());
+        $this->channel->shouldReceive('error')->once()->with(Mockery::pattern('/CẦN TẠO TICKET THỦ CÔNG.*\*\*\*\*\*\*\*563.*7 lần/'), Mockery::any());
         $tracker = new MissedTicketRetryTracker;
 
-        $tracker->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
+        $tracker->recordFailure($this->call, 6, 'HTTP 500', self::NOW);
         // Lần quét sau gặp lại cuộc đã hết lượt: không cảnh báo lặp
-        $tracker->markExhaustedAlert($this->call, 6, self::NOW);
+        $tracker->markExhaustedAlert($this->call, 7, self::NOW);
 
         $this->assertTrue($tracker->state($this->call['call_uniqueid'], 0)['alerted']);
     }
@@ -71,7 +75,7 @@ class MissedTicketRetryTrackerTest extends TestCase
             Mockery::on(fn ($ctx) => $ctx['so_khach'] === '*******563' && ! str_contains(json_encode($ctx), '0365186563'))
         );
 
-        (new MissedTicketRetryTracker)->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
+        (new MissedTicketRetryTracker)->recordFailure($this->call, 6, 'HTTP 500', self::NOW);
     }
 
     public function test_kill_switch_logs_the_full_phone_again(): void
@@ -82,7 +86,7 @@ class MissedTicketRetryTrackerTest extends TestCase
             Mockery::on(fn ($ctx) => $ctx['so_khach'] === '0365186563')
         );
 
-        (new MissedTicketRetryTracker)->recordFailure($this->call, 5, 'HTTP 500', self::NOW);
+        (new MissedTicketRetryTracker)->recordFailure($this->call, 6, 'HTTP 500', self::NOW);
     }
 
     public function test_recovered_logs_ticket_and_clears_state(): void

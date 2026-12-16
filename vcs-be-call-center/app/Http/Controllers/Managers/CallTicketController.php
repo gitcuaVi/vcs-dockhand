@@ -2868,6 +2868,7 @@ class CallTicketController extends Controller
         }
 
         $newTicketId = null;
+        $retryAfter = 0;
         $failureDetail = \App\Services\PbxAdmin\TenantConfigService::FRESHDESK_MISSING;
         if (! empty($domain) && ! empty($apiKey)) {
             $authHeader = 'Basic '.base64_encode(trim($apiKey).':X');
@@ -2893,6 +2894,8 @@ class CallTicketController extends Controller
             if (! $newTicketId) {
                 \Log::warning('[handleMissedCall] Tạo vé Freshdesk thất bại: '.PhoneMask::scrub((string) json_encode($res)).' | Payload: '.PhoneMask::scrub((string) json_encode($ticketPayload)));
                 $failureDetail = self::describeFreshdeskFailure($res);
+                // Freshdesk giới hạn (429): lệnh thử lại hoãn theo Retry-After và không tính lần thử
+                $retryAfter = ((int) ($res['code'] ?? 0) === 429) ? (int) ($res['retry_after'] ?? 0) : 0;
             } elseif ($createdEarlier === null) {
                 \App\Services\Freshdesk\FreshdeskMirror::applyTicket($mergeTenantId, (array) $res['data']);
             }
@@ -2924,6 +2927,7 @@ class CallTicketController extends Controller
             // Chưa tạo được Ticket: lệnh calls:sync-missed-tickets thử lại và ghi log cảnh báo (MissedTicketRetryTracker)
             'ticket_failed' => ! $newTicketId,
             'failure_detail' => $newTicketId ? null : $failureDetail,
+            'retry_after' => $newTicketId ? 0 : $retryAfter,
             'data' => $record,
         ];
     }

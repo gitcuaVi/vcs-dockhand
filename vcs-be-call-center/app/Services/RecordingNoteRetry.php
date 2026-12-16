@@ -14,7 +14,7 @@ use Throwable;
  * Trạng thái thử lại Private Note ghi âm (finding T9, review DH01 vòng 2).
  *
  * - Note lỗi lúc tạo / gán Ticket: markPending() lưu trạng thái "pending" và dữ liệu cần để dựng lại Note.
- * - Lệnh calls:retry-recording-notes thử lại tối đa MAX_RETRIES lần, giãn cách theo RETRY_DELAYS_MINUTES.
+ * - Lệnh calls:retry-recording-notes thử lại tối đa MAX_RETRIES lần, giãn cách theo RetrySchedule::DELAYS_SECONDS.
  * - Hết lượt vẫn lỗi: trạng thái "failed", ghi ERROR một lần để xử lý tay.
  * - Chỉ dòng được markPending() mới có trạng thái, nên dữ liệu cũ không bao giờ bị ghi Note bù.
  *
@@ -31,20 +31,14 @@ final class RecordingNoteRetry
 
     public const STATUS_FAILED = 'failed';
 
-    /** Số lần thử lại sau lần tạo Note đầu tiên bị lỗi */
-    public const MAX_RETRIES = 6;
-
-    /** Chờ trước lần thử lại thứ 1..6 (phút); hết mảng thì dùng phần tử cuối */
-    public const RETRY_DELAYS_MINUTES = [1, 2, 5, 10, 30, 60];
+    /** Số lần thử lại sau lần tạo Note đầu tiên bị lỗi (lịch chung: RetrySchedule) */
+    public const MAX_RETRIES = RetrySchedule::MAX_RETRIES;
 
     /** Số Note xử lý tối đa mỗi lượt chạy của lệnh */
     public const BATCH_LIMIT = 5;
 
     /** Thời gian giữ chỗ một dòng đang được xử lý, để hai tiến trình không cùng tạo Note */
     public const CLAIM_SECONDS = 300;
-
-    /** Trần thời gian chờ khi Freshdesk giới hạn (429), cùng trần của FreshdeskApi */
-    public const MAX_RATE_LIMIT_WAIT_SECONDS = 600;
 
     /** Dữ liệu của yêu cầu gán Ticket mà Note cần để dựng lại nội dung */
     private const PAYLOAD_FIELDS = [
@@ -157,7 +151,7 @@ final class RecordingNoteRetry
     /** Freshdesk đang giới hạn (429): hoãn tới hết thời gian chờ, KHÔNG tính vào số lần thử */
     public static function recordRateLimited(object $row, int $waitSeconds, int $now): void
     {
-        $wait = max(1, min($waitSeconds, self::MAX_RATE_LIMIT_WAIT_SECONDS));
+        $wait = RetrySchedule::rateLimitWait($waitSeconds);
         DB::table(self::TABLE)->where('id', $row->id)->update([
             'recording_note_next_at' => date('Y-m-d H:i:s', $now + $wait),
             'recording_note_error' => 'Freshdesk giới hạn số lệnh gọi (429)',
@@ -207,10 +201,7 @@ final class RecordingNoteRetry
     /** Giờ thử lại sau $attemptsDone lần đã thử (0 = ngay sau lần tạo đầu tiên bị lỗi) */
     private static function nextAt(int $attemptsDone, ?int $now = null): string
     {
-        $delays = self::RETRY_DELAYS_MINUTES;
-        $minutes = $delays[min($attemptsDone, count($delays) - 1)];
-
-        return date('Y-m-d H:i:s', ($now ?? time()) + $minutes * 60);
+        return RetrySchedule::nextAt($attemptsDone, $now ?? time());
     }
 
     private static function findRow(string $uniqueId, ?int $tenantId): ?object
