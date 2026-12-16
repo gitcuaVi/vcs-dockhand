@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\MissedTicketRetryTracker;
 use App\Services\RetrySchedule;
 use Illuminate\Database\Schema\Blueprint;
@@ -261,6 +262,28 @@ final class MissedTicketRetryDbTest extends TestCase
         $state = (new MissedTicketRetryTracker)->stateOfRow($row, self::NOW - 40);
 
         $this->assertSame(['attempts' => 1, 'last' => self::NOW - 40, 'alerted' => false], $state);
+    }
+
+    #[Test]
+    public function cron_says_a_rate_limited_retry_is_postponed_and_does_not_count_it(): void
+    {
+        Schema::table('groups', function (Blueprint $t): void {
+            $t->text('config')->nullable();
+        });
+        DB::table('groups')->where('id', 1)->update(['config' => json_encode(['domain' => 'one.freshdesk.com', 'api_key' => 'khoa-1'])]);
+        FreshdeskApi::markRateLimited('one.freshdesk.com', 300);
+        $id = $this->failedRow(['updated_at' => date('Y-m-d H:i:s', time() - 3600)]);
+
+        $this->artisan('calls:sync-missed-tickets', ['--minutes' => 10])
+            ->expectsOutputToContain('không tính lần thử')
+            ->doesntExpectOutputToContain('(lần 2)')
+            ->assertExitCode(0);
+
+        $row = $this->row($id);
+        $this->assertSame('pending', $row->missed_ticket_status);
+        $this->assertSame(1, (int) $row->missed_ticket_attempts, 'Chờ hết cờ 429 không tính lần thử');
+        $this->assertGreaterThan(time() + 200, strtotime((string) $row->missed_ticket_next_at));
+        $this->assertStringStartsWith('Freshdesk quá hạn mức (429)', (string) $row->missed_ticket_error);
     }
 
     #[Test]

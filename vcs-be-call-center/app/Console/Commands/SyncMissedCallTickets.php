@@ -297,7 +297,11 @@ class SyncMissedCallTickets extends Command
 
             if (! empty($res['ticket_failed'])) {
                 $tracker->recordFailure($call, $call['attempts'], (string) ($res['failure_detail'] ?? ''), time(), (int) ($res['retry_after'] ?? 0));
-                $this->warn(" -> Chưa tạo được Ticket cho {$call['call_uniqueid']} (lần ".($call['attempts'] + 1).'): '.($res['failure_detail'] ?? ''));
+                if ((int) ($res['retry_after'] ?? 0) > 0 && $call['attempts'] >= 1) {
+                    $this->warn(" -> Freshdesk đang giới hạn, hoãn {$call['call_uniqueid']} {$res['retry_after']} giây (không tính lần thử)");
+                } else {
+                    $this->warn(" -> Chưa tạo được Ticket cho {$call['call_uniqueid']} (lần ".($call['attempts'] + 1).'): '.($res['failure_detail'] ?? ''));
+                }
             } elseif ($call['attempts'] > 0 && ! empty($res['success'])) {
                 $tracker->recordRecovered($call, $call['attempts'], $res['ticket_id'] ?? ($res['data']->ticket_id ?? null));
             }

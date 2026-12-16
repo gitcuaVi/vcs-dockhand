@@ -2951,11 +2951,14 @@ class CallTicketController extends Controller
                 $detail = trim($detail.' '.implode('; ', $fields));
             }
         }
-        // executeCurl: lỗi mạng / timeout trả code 500 kèm error (không phải mã HTTP thật của Freshdesk)
-        if (! empty($res['error']) || $code <= 0) {
+        // 429 trước tiên: kết quả "đang chờ hết cờ 429" (rateLimitedResult) cũng có khóa error nhưng không phải lỗi mạng
+        if ((int) $code === 429) {
+            $label = 'Freshdesk quá hạn mức (429)';
+        } elseif (! empty($res['error']) || $code <= 0) {
+            // executeCurl: lỗi mạng / timeout trả code 500 kèm error (không phải mã HTTP thật của Freshdesk)
             $label = 'Không kết nối được Freshdesk';
         } else {
-            $label = $code === 429 ? 'Freshdesk quá hạn mức (429)' : "HTTP {$code}";
+            $label = "HTTP {$code}";
         }
 
         return mb_substr(trim($label.($detail !== '' ? ': '.$detail : '')), 0, 300);

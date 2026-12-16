@@ -105,6 +105,10 @@ class MissedTicketRetryTrackerTest extends TestCase
     public function test_describe_freshdesk_failure(): void
     {
         $this->assertSame('Freshdesk quá hạn mức (429)', CallTicketController::describeFreshdeskFailure(['code' => 429, 'data' => null]));
+        // Kết quả "đang chờ hết cờ 429" có sẵn khóa error, vẫn phải gọi đúng là quá hạn mức, không phải lỗi mạng
+        $waiting = CallTicketController::describeFreshdeskFailure(['code' => 429, 'error' => 'Freshdesk đang giới hạn số lệnh gọi, thử lại sau 600 giây.', 'retry_after' => 600]);
+        $this->assertStringStartsWith('Freshdesk quá hạn mức (429)', $waiting);
+        $this->assertStringContainsString('thử lại sau 600 giây', $waiting);
         $this->assertSame(
             'HTTP 400: Validation failed email invalid_value',
             CallTicketController::describeFreshdeskFailure(['code' => 400, 'data' => ['description' => 'Validation failed', 'errors' => [['field' => 'email', 'message' => 'invalid_value']]]])
