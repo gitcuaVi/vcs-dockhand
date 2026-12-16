@@ -25,7 +25,7 @@ RUN composer install --no-dev --no-scripts --no-autoloader --no-interaction --pr
 
 COPY . .
 RUN composer dump-autoload --optimize --no-dev \
- && mkdir -p public/uploads/recordings \
+ && mkdir -p public/uploads/recordings storage/logs/alerts \
  && chown -R www-data:www-data storage bootstrap/cache public/uploads/recordings
 
 # Cấu hình PHP bảo mật (open_basedir, disable_functions) áp sau cùng: nếu áp sớm sẽ chặn Composer lúc build
