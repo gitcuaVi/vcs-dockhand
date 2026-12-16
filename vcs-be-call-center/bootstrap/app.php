@@ -4,6 +4,7 @@ use App\Http\Middleware\CtiAppKey;
 use App\Http\Middleware\CtiAuth;
 use App\Http\Middleware\CtiInputGuard;
 use App\Http\Middleware\CtiPermission;
+use App\Http\Middleware\CtiRateLimit;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -22,6 +23,7 @@ return Application::configure(basePath: dirname(__DIR__))
             'cti.auth' => CtiAuth::class,
             'cti.perm' => CtiPermission::class,
             'cti.input' => CtiInputGuard::class,
+            'cti.ratelimit' => CtiRateLimit::class,
         ]);
 
         // Xác thực token CTI + kiểm tra định dạng input cho route CTI
