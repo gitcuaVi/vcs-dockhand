@@ -215,6 +215,30 @@ final class MissedTicketRetryDbTest extends TestCase
     }
 
     #[Test]
+    public function an_unwritable_alert_log_never_breaks_the_retry_state(): void
+    {
+        // /dev/null là file, không thể tạo file con: kênh log cảnh báo ném lỗi khi ghi (giống thư mục logs/alerts không có quyền ghi)
+        config(['logging.channels.'.MissedTicketRetryTracker::LOG_CHANNEL.'.path' => '/dev/null/missed-ticket.log']);
+        $tracker = new MissedTicketRetryTracker;
+        $id = $this->failedRow();
+
+        $tracker->recordFailure($this->call + ['tenant_id' => 1], 0, 'HTTP 500', self::NOW);
+        $this->assertSame('pending', $this->row($id)->missed_ticket_status);
+        $this->assertSame(1, (int) $this->row($id)->missed_ticket_attempts);
+
+        $tracker->recordFailure($this->call + ['tenant_id' => 1], 1, 'Freshdesk quá hạn mức (429)', self::NOW, 90);
+        $this->assertSame(1, (int) $this->row($id)->missed_ticket_attempts, '429 vẫn hoãn, không tính lần thử');
+        $this->assertSame(date('Y-m-d H:i:s', self::NOW + 90), $this->row($id)->missed_ticket_next_at);
+
+        $tracker->recordRecovered($this->call + ['tenant_id' => 1], 1, '20168');
+        $this->assertSame('created', $this->row($id)->missed_ticket_status, 'Ghi log lỗi không được làm mất bước xóa trạng thái chờ');
+
+        $exhausted = $this->failedRow(['call_uniqueid' => '9999000099.1']);
+        $tracker->recordFailure(['call_uniqueid' => '9999000099.1', 'customer_phone' => '0901234567', 'call_time' => 'x', 'queue' => '20000', 'tenant_id' => 1], RetrySchedule::MAX_RETRIES, 'HTTP 500', self::NOW);
+        $this->assertSame('failed', $this->row($exhausted)->missed_ticket_status);
+    }
+
+    #[Test]
     public function due_time_comes_from_the_stored_next_at(): void
     {
         $tracker = new MissedTicketRetryTracker;

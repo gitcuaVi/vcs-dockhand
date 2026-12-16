@@ -150,7 +150,8 @@ final class MissedTicketRetryTracker
         } else {
             $wait = max(RetrySchedule::delayAfter($attempts - 1), $retryAfter > 0 ? RetrySchedule::rateLimitWait($retryAfter) : 0);
             $nextTs = $now + $wait;
-            Log::channel(self::LOG_CHANNEL)->warning(
+            self::alert(
+                'warning',
                 "Tạo Ticket cuộc nhỡ {$callId} lỗi (lần {$attempts}/".self::maxAttempts().'), thử lại sau '.date('H:i', $nextTs),
                 $context
             );
@@ -167,7 +168,7 @@ final class MissedTicketRetryTracker
         $callId = (string) $call['call_uniqueid'];
         $context = self::context($call, $previousAttempts + 1, '');
         $ticketText = $ticketId ? "Ticket #{$ticketId}" : 'xử lý xong (không cần Ticket mới)';
-        Log::channel(self::LOG_CHANNEL)->info("Cuộc nhỡ {$callId} đã {$ticketText} ở lần thử thứ ".($previousAttempts + 1), $context);
+        self::alert('info', "Cuộc nhỡ {$callId} đã {$ticketText} ở lần thử thứ ".($previousAttempts + 1), $context);
         Cache::forget(self::CACHE_PREFIX.$callId);
         $this->updateRow($call, [
             'missed_ticket_status' => self::STATUS_CREATED,
@@ -189,12 +190,33 @@ final class MissedTicketRetryTracker
         $this->store($call, $attempts, null, self::STATUS_FAILED, '', $lastAttemptTs);
     }
 
+    /**
+     * Ghi vào kênh log cảnh báo (missed_ticket_alerts). Kênh không ghi được (ví dụ thư mục logs/alerts không có quyền ghi)
+     * KHÔNG được làm hỏng luồng thử lại: lỗi ghi log chỉ chuyển sang log mặc định, trạng thái thử lại vẫn được lưu.
+     *
+     * @param  'info'|'warning'|'error'  $level
+     * @param  array<string, mixed>  $context
+     */
+    private static function alert(string $level, string $message, array $context = []): void
+    {
+        try {
+            Log::channel(self::LOG_CHANNEL)->{$level}($message, $context);
+        } catch (Throwable $e) {
+            try {
+                Log::error('[MissedTicketRetryTracker] KHÔNG GHI ĐƯỢC log cảnh báo ('.self::LOG_CHANNEL.'): '.$e->getMessage().' | '.$message, $context);
+            } catch (Throwable) {
+                // Log mặc định cũng hỏng thì bỏ qua: việc thử lại quan trọng hơn bản ghi log
+            }
+        }
+    }
+
     /** Freshdesk đang giới hạn: hoãn lần thử lại tới hết thời gian chờ, giữ nguyên số lần đã thử */
     private function recordRateLimited(array $call, int $attempts, string $detail, int $now, int $retryAfter): void
     {
         $callId = (string) $call['call_uniqueid'];
         $wait = RetrySchedule::rateLimitWait($retryAfter);
-        Log::channel(self::LOG_CHANNEL)->info(
+        self::alert(
+            'info',
             "Freshdesk đang giới hạn, hoãn thử lại Ticket cuộc nhỡ {$callId} {$wait} giây (không tính lần thử)",
             self::context($call, $attempts, $detail)
         );
@@ -289,7 +311,8 @@ final class MissedTicketRetryTracker
             return;
         }
 
-        Log::channel(self::LOG_CHANNEL)->error(
+        self::alert(
+            'error',
             "CHƯA HỖ TRỢ ĐA TENANT: cuộc nhỡ {$callId} không được tự tạo Ticket vì hệ thống có {$tenantCount} tenant dùng hàng đợi, cần tạo Ticket thủ công",
             array_filter([
                 'ma_cuoc_goi' => $callId,
@@ -312,7 +335,8 @@ final class MissedTicketRetryTracker
             return;
         }
 
-        Log::channel(self::LOG_CHANNEL)->error(
+        self::alert(
+            'error',
             "KHÔNG XÁC ĐỊNH ĐƯỢC TENANT: cuộc nhỡ {$callId} (hàng đợi ".((string) ($call['queue'] ?? '?')).') không khớp đúng một tenant, không tự tạo Ticket, cần tạo Ticket thủ công hoặc sửa cấu hình hàng đợi / hotline của tenant',
             array_filter([
                 'ma_cuoc_goi' => $callId,
@@ -328,7 +352,8 @@ final class MissedTicketRetryTracker
         $time = $context['gio_goi'] ?? '?';
         // Số đã che (context): số đầy đủ xem ở màn Lịch sử theo mã cuộc gọi (bản ghi liên kết vẫn lưu số khách)
         $hint = PhoneMask::enabled() ? ' (số đầy đủ xem ở màn Lịch sử theo mã cuộc gọi)' : '';
-        Log::channel(self::LOG_CHANNEL)->error(
+        self::alert(
+            'error',
             "CẦN TẠO TICKET THỦ CÔNG: cuộc nhỡ {$callId} số {$phone} lúc {$time} đã thử {$attempts} lần không tạo được Ticket Freshdesk{$hint}",
             $context
         );
