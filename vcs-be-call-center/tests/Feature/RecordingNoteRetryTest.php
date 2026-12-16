@@ -246,6 +246,69 @@ final class RecordingNoteRetryTest extends TestCase
     }
 
     #[Test]
+    public function a_failed_note_can_be_rearmed_and_the_next_cron_run_creates_it(): void
+    {
+        $id = $this->pendingRow(['recording_note_status' => 'failed', 'recording_note_attempts' => 6, 'recording_note_next_at' => null, 'recording_note_error' => 'Freshdesk không nhận Note']);
+        $this->runRetry();
+        $this->assertCount(0, $this->noteRequests(), 'Đã hết lượt thì cron bỏ qua');
+
+        $result = RecordingNoteRetry::rearmFailed(1, '777');
+
+        $this->assertSame([self::CALL], $result['rearmed']);
+        $row = $this->row($id);
+        $this->assertSame('pending', $row->recording_note_status);
+        $this->assertSame(0, (int) $row->recording_note_attempts, 'Đủ 6 lần thử lại mới');
+        $this->assertNull($row->recording_note_error);
+        $this->assertNotEmpty($row->recording_note_payload, 'Giữ dữ liệu dựng Note');
+
+        $this->runRetry();
+        $this->assertCount(1, $this->noteRequests());
+        $this->assertSame('created', $this->row($id)->recording_note_status);
+    }
+
+    #[Test]
+    public function rearm_only_touches_failed_notes_of_that_ticket_and_tenant(): void
+    {
+        $mine = $this->pendingRow(['recording_note_status' => 'failed', 'recording_note_attempts' => 6]);
+        $otherTicket = $this->pendingRow(['call_uniqueid' => '9999000051.1', 'ticket_id' => '888', 'recording_note_status' => 'failed', 'recording_note_attempts' => 6]);
+        $otherTenant = $this->pendingRow(['call_uniqueid' => '9999000052.1', 'tenant_id' => 2, 'recording_note_status' => 'failed', 'recording_note_attempts' => 6]);
+        $created = $this->pendingRow(['call_uniqueid' => '9999000053.1', 'recording_note_status' => 'created', 'recording_note_attempts' => 2]);
+        $pending = $this->pendingRow(['call_uniqueid' => '9999000054.1', 'recording_note_attempts' => 3]);
+
+        $result = RecordingNoteRetry::rearmFailed(1, '777');
+
+        $this->assertSame([self::CALL], $result['rearmed']);
+        $this->assertSame(['9999000054.1'], $result['already_pending']);
+        $this->assertSame('pending', $this->row($mine)->recording_note_status);
+        $this->assertSame('failed', $this->row($otherTicket)->recording_note_status);
+        $this->assertSame('failed', $this->row($otherTenant)->recording_note_status);
+        $this->assertSame('created', $this->row($created)->recording_note_status);
+        $this->assertSame(3, (int) $this->row($pending)->recording_note_attempts, 'Dòng đang chờ giữ nguyên số lần đã thử');
+    }
+
+    #[Test]
+    public function rearm_can_be_narrowed_to_one_call_and_refuses_when_too_many_rows_match(): void
+    {
+        $ids = [];
+        for ($i = 0; $i <= RecordingNoteRetry::REARM_LIMIT; $i++) {
+            $ids[] = $this->pendingRow(['call_uniqueid' => sprintf('99990%04d.1', $i), 'recording_note_status' => 'failed', 'recording_note_attempts' => 6]);
+        }
+
+        $tooMany = RecordingNoteRetry::rearmFailed(1, '777');
+
+        $this->assertTrue($tooMany['too_many']);
+        $this->assertSame([], $tooMany['rearmed']);
+        $this->assertSame('failed', $this->row($ids[0])->recording_note_status, 'Quá nhiều dòng thì không kích hoạt dòng nào');
+
+        $one = RecordingNoteRetry::rearmFailed(1, '777', '999900000.1');
+
+        $this->assertFalse($one['too_many']);
+        $this->assertSame(['999900000.1'], $one['rearmed']);
+        $this->assertSame('pending', $this->row($ids[0])->recording_note_status);
+        $this->assertSame('failed', $this->row($ids[1])->recording_note_status);
+    }
+
+    #[Test]
     public function it_ignores_rows_that_were_never_marked_pending(): void
     {
         DB::table('call_ticket_associations')->insert(['tenant_id' => 1, 'call_uniqueid' => '9999000041.1', 'ticket_id' => '777', 'status' => 'assigned']);

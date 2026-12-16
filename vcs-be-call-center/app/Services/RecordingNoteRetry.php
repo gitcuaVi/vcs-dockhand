@@ -34,6 +34,9 @@ final class RecordingNoteRetry
     /** Số lần thử lại sau lần tạo Note đầu tiên bị lỗi (lịch chung: RetrySchedule) */
     public const MAX_RETRIES = RetrySchedule::MAX_RETRIES;
 
+    /** Số dòng tối đa được kích hoạt lại trong một lần gọi rearmFailed (chống bấm nhầm hàng loạt) */
+    public const REARM_LIMIT = 20;
+
     /** Số Note xử lý tối đa mỗi lượt chạy của lệnh */
     public const BATCH_LIMIT = 5;
 
@@ -175,6 +178,59 @@ final class RecordingNoteRetry
         ]);
 
         return $exhausted;
+    }
+
+    /**
+     * Kích hoạt lại Note đã hết lượt (failed) của một Ticket: đặt về "pending", đủ 6 lần thử lại mới, đến giờ ngay.
+     * Không gọi Freshdesk ở đây: cron calls:retry-recording-notes xử lý ở lượt kế tiếp, nên mọi rào của cron
+     * (giới hạn mỗi lượt, giữ chỗ từng dòng, hoãn khi Freshdesk giới hạn) vẫn áp dụng. Giữ nguyên dữ liệu dựng Note.
+     *
+     * Chỉ dòng của đúng tenant và đúng Ticket; dòng đang chờ (pending) được báo lại, không bị đặt lại số lần đã thử.
+     * Quá REARM_LIMIT dòng khớp thì không đổi dòng nào (too_many) để người gọi thu hẹp bằng call_uniqueid.
+     *
+     * @return array{available: bool, too_many: bool, rearmed: array<int, string>, already_pending: array<int, string>}
+     */
+    public static function rearmFailed(int $tenantId, string $ticketId, ?string $callUniqueId = null, ?int $now = null): array
+    {
+        $result = ['available' => self::columnsExist(), 'too_many' => false, 'rearmed' => [], 'already_pending' => []];
+        if (! $result['available']) {
+            return $result;
+        }
+
+        $query = DB::table(self::TABLE)
+            ->where('tenant_id', $tenantId)
+            ->where('ticket_id', $ticketId)
+            ->whereIn('recording_note_status', [self::STATUS_PENDING, self::STATUS_FAILED]);
+        if ($callUniqueId !== null) {
+            $query->where('call_uniqueid', $callUniqueId);
+        }
+        $rows = $query->orderBy('id')->limit(self::REARM_LIMIT + 1)->get(['id', 'call_uniqueid', 'recording_note_status']);
+
+        if ($rows->count() > self::REARM_LIMIT) {
+            $result['too_many'] = true;
+
+            return $result;
+        }
+
+        $failedIds = [];
+        foreach ($rows as $row) {
+            if ($row->recording_note_status === self::STATUS_FAILED) {
+                $failedIds[] = (int) $row->id;
+                $result['rearmed'][] = (string) $row->call_uniqueid;
+            } else {
+                $result['already_pending'][] = (string) $row->call_uniqueid;
+            }
+        }
+        if ($failedIds !== []) {
+            DB::table(self::TABLE)->whereIn('id', $failedIds)->where('recording_note_status', self::STATUS_FAILED)->update([
+                'recording_note_status' => self::STATUS_PENDING,
+                'recording_note_attempts' => 0,
+                'recording_note_next_at' => date('Y-m-d H:i:s', $now ?? time()),
+                'recording_note_error' => null,
+            ]);
+        }
+
+        return $result;
     }
 
     /** Dòng không còn cần thử (Ticket đã gỡ / Note đã có từ đường khác): bỏ trạng thái chờ */

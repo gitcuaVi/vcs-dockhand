@@ -6,6 +6,7 @@ use App\Http\Controllers\CtiAuthController;
 use App\Http\Controllers\ExtensionAssignmentController;
 use App\Http\Controllers\MitekApiController;
 use App\Http\Controllers\PbxAdminController;
+use App\Http\Controllers\RetryNoteRearmController;
 use App\Http\Controllers\RetryStatusController;
 use App\Http\Controllers\TenantAdminController;
 use Illuminate\Support\Facades\Route;
@@ -70,6 +71,9 @@ Route::prefix('v1/cti-admin')->middleware(['cti', 'cti.perm:admin.manage_users']
     // Giới hạn 60 lần/phút/tài khoản (chỉ route này), quá thì 429 kèm Retry-After
     Route::get('/retry-status', [RetryStatusController::class, 'show'])
         ->middleware('cti.ratelimit:'.RetryStatusController::RATE_LIMITER.','.RetryStatusController::MAX_PER_MINUTE)->name('cti-admin.retry-status');
+    // Kích hoạt lại Private Note đã hết lượt của một Ticket (chỉ đặt lại trạng thái, cron mới gọi Freshdesk); 10 lần/phút/tài khoản
+    Route::post('/retry-status/rearm-note', [RetryNoteRearmController::class, 'store'])
+        ->middleware('cti.ratelimit:'.RetryNoteRearmController::RATE_LIMITER.','.RetryNoteRearmController::MAX_PER_MINUTE)->name('cti-admin.retry-status.rearm-note');
 });
 
 // 1-9. Route CTI (chép nguyên văn từ mibe routes/api.php, cùng đường dẫn, quyền và tên route)
