@@ -6,7 +6,8 @@ require('events').EventEmitter.defaultMaxListeners = Infinity;
 var mysql = require('mysql');
 var bodyParser = require('body-parser');
 var moment = require('moment');
-var btoa = require('btoa');
+// Same output as the former 'btoa' package (it was only installed transitively via ari-client)
+var btoa = function (str) { return Buffer.from(String(str), 'binary').toString('base64'); };
 var tls = require('tls');
 var fs = require('fs');
 const dirFileTMP = 'freshdesk-tmp';
@@ -20,7 +21,8 @@ var arrFreshdesk = [];
 var arrCalling = [];
 var arrClick2call = [];
 var Freshdesk = null;
-var io = require('socket.io')(server, { pingTimeout: 13000 });
+// allowEIO3: the Freshdesk app still loads the socket.io 2.x browser client
+var io = require('socket.io')(server, { pingTimeout: 13000, allowEIO3: true });
 app.use('/', router);
 app.use(bodyParser.json()); // support json encoded bodies
 app.use(bodyParser.urlencoded({ extended: true }));
@@ -237,11 +239,11 @@ io.sockets.on('connection', function (socket) {
             // console.log(arrFreshdesk[data.connector_server+'-'+data.extension]);
         }
         if (typeof data.extension === 'undefined' || data.extension == null || data.extension == "") {
-            io.sockets.connected[socket.id].emit('room', { message: 'Invalid parameters', code: 402 });
+            socket.emit('room', { message: 'Invalid parameters', code: 402 });
             return;
         }
         if (typeof data.connector_server === 'undefined') {
-            io.sockets.connected[socket.id].emit('room', { message: 'Invalid parameters', code: 402 });
+            socket.emit('room', { message: 'Invalid parameters', code: 402 });
             return;
         }
         let key = data.extension + '-' + data.connector_server;
@@ -265,8 +267,8 @@ io.sockets.on('connection', function (socket) {
             emitData(listAgentConnect[key], { message: 'Agent connected in room', code: 200 }, 'room');
         }
         else {
-            if (io.sockets.connected.hasOwnProperty(socket.id)) {
-                io.sockets.connected[socket.id].emit('room', { message: 'Invalid parameters', code: 402 });
+            if (socket.connected) {
+                socket.emit('room', { message: 'Invalid parameters', code: 402 });
             }
         }
     })
@@ -302,9 +304,9 @@ io.sockets.on('connection', function (socket) {
 function emitData(idSocket, params, type) {
     if (typeof type != 'undefined' && typeof params != 'undefined' && typeof idSocket != 'undefined') {
         for (let i = 0; i < idSocket.length; i++) {
-            if (io.sockets.connected.hasOwnProperty(idSocket[i])) {
+            if (io.sockets.sockets.has(idSocket[i])) {
                 console.log('EMIT DATA TO SOCKET ', idSocket[i], type);
-                io.sockets.connected[idSocket[i]].emit(type, params)
+                io.sockets.sockets.get(idSocket[i]).emit(type, params)
             } else {
                 // console.log('______________ NOT FOUND _____________ ',idSocket[i]);
                 idSocket.splice(i, 1);
@@ -352,7 +354,7 @@ function searchContact(params) {
                 "Content-Type": "application/json"
             }
         }
-        let requestpost = require('request');
+        let requestpost = require('@cypress/request');
         requestpost(options, function (err, res, body) {
             if (err) {
                 console.log('ERROR SEARCH CONTACT ---->', phone, err);
@@ -389,7 +391,7 @@ function createTicket(params, isContact) {
     if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
         let _baseAPIUrl = index.api_domain,
             _baseAPIKey = index.api_key,
-            requestpost = require('request');
+            requestpost = require('@cypress/request');
         if (isContact) {
             console.log("Có contact -> Tạo ticket");
             flag = true;
@@ -483,7 +485,7 @@ function updateTicket(params) {
     if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
         if (arrCalling[params.value.callrefid]['ticketId'] != null) {
 
-            let requestpost = require('request'),
+            let requestpost = require('@cypress/request'),
                 _baseAPIUrl = index.api_domain,
                 _baseAPIKey = index.api_key,
                 // subject = "<div><p>"+"<h4><u>Chi tiết cuộc gọi</u></h4>"+"<b>Số gọi</b> : "+params.value.fromnumber+"<br/>"+"<b>Số nhận</b> : "+params.value.tonumber;
@@ -570,7 +572,7 @@ function updateTicketAttachment(params) {
     if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
         if (arrCalling[params.value.callrefid]['ticketId'] != null) {
 
-            let requestpost = require('request'),
+            let requestpost = require('@cypress/request'),
                 _baseAPIUrl = index.api_domain,
                 _baseAPIKey = index.api_key,
                 // subject = "<div><p>"+"<h4><u>Chi tiết cuộc gọi</u></h4>"+"<b>Số gọi</b> : "+params.value.fromnumber+"<br/>"+"<b>Số nhận</b> : "+params.value.tonumber;
@@ -667,7 +669,7 @@ function getStateInterface(stateinterface) {
     // }
 }
 function encodeDataToClient(data) {
-    return new Buffer(JSON.stringify(data)).toString('base64');
+    return Buffer.from(JSON.stringify(data)).toString('base64');
 }
 // test();
 
@@ -736,7 +738,7 @@ setTimeout(() => {
     //     // "Content-Type":"application/x-www-form-urlencoded"
     //   }
     // }
-    // let requestpost = require('request');
+    // let requestpost = require('@cypress/request');
     // requestpost(options, function (err, res, body) {
     //   if(err){
     //     // console.log('ERROR SEARCH CONTACT ---->',phone,err); 
@@ -751,7 +753,7 @@ setTimeout(() => {
     // makeAttachFile("20240626-142500-out-0379275712-1719386700.275-6789.WAV",'https://rec-mipbx07.mipbx.vn/2024/06/26/20240626-142500-out-0379275712-1719386700.275-6789.WAV')
 }, 1000);
 function makeAttachFile(fileName, fileURL, params) {
-    let requestpost = require('request');
+    let requestpost = require('@cypress/request');
     const file = fs.createWriteStream(`${dirFileTMP}/${fileName}`);
     requestpost(fileURL)
         .pipe(file)
@@ -783,7 +785,7 @@ function makeAttachFile(fileName, fileURL, params) {
 var arrFreshdeskCustom = {};
 getListConfigFreshdesk();
 function getListConfigFreshdesk() {
-    let requestpost = require('request');
+    let requestpost = require('@cypress/request');
     let options = {
         method: 'get',
         body: {
@@ -888,7 +890,7 @@ function searchContactCustom(params) {
             "Content-Type": "application/json"
         }
     }
-    let requestpost = require('request');
+    let requestpost = require('@cypress/request');
     requestpost(options, function (err, res, body) {
         if (err) {
             console.log('ERROR SEARCH CONTACT ---->', phone, err);
@@ -919,7 +921,7 @@ function createTicketCustom(params) {
     let index = arrFreshdesk[key];
     let user_id = arrFreshdeskCustom[key]['id'],
         user_email = arrFreshdeskCustom[key]['email'],
-        requestpost = require('request');
+        requestpost = require('@cypress/request');
     console.log("Có contact -> Tạo ticket");
     flag = true;
     // let splitDate = params.value.calldate.split(' ');
@@ -1009,7 +1011,7 @@ function createContactAndTicketCustom(params) {
     let index = arrFreshdesk[key];
     let user_id = arrFreshdeskCustom[key]['id'],
         user_email = arrFreshdeskCustom[key]['email'],
-        requestpost = require('request');
+        requestpost = require('@cypress/request');
     console.log("Chưa có contact -> Tạo contact -> Tạo ticket");
     // let contactName = 'Chưa xác định ('+arrCalling[params.value.callrefid]['phone']+')';
     // let contactName = arrCalling[params.value.callrefid]['phone'];
@@ -1130,7 +1132,7 @@ function createContactAndTicketCustom(params) {
 
 function updateTicketCustom(params) {
     let key = params.value.extension + '-' + params.value.connector_server;
-    let requestpost = require('request'),
+    let requestpost = require('@cypress/request'),
         ticketId = arrCalling[params.value.callrefid]['ticketId'],
         subject = "<div><p>" + "<h4><u>Call details</u></h4>" + "<b>Caller</b> : " + params.value.fromnumber + "<br/>" + "<b>Called</b> : " + params.value.tonumber;
     let splitDate = params.value.starttime.split(' ');
@@ -1257,7 +1259,7 @@ async function createTicketAbandon(params) {
     console.log(JSON.stringify(params));
     console.log('_________________________________________________________');
     let key = params.value.queue + '-' + params.value.connector_server;
-    var apiRequest = require('request-promise');
+    var apiRequest = require('./request-promise');
     let phone = params.value.fromnumber;
     phone = phone.replace(/^(0|84)/, "+84");
     let splitDate = params.value.starttime.split(' ');
@@ -1458,7 +1460,7 @@ async function createTicketAbandon(params) {
 
 async function createTicketOutboudMissCall(params) {
     let key = params.value.extension + '-' + params.value.connector_server;
-    var apiRequest = require('request-promise');
+    var apiRequest = require('./request-promise');
     let phone = params.value.tonumber;
     phone = phone.replace(/^(0|84)/, "+84");
     let splitDate = params.value.starttime.split(' ');

@@ -6,7 +6,8 @@ var mysql = require('mysql');
 var moment = require('moment');
 var tls = require('tls');
 var fs = require('fs');
-var btoa = require('btoa');
+// Same output as the former 'btoa' package (it was only installed transitively via ari-client)
+var btoa = function (str) { return Buffer.from(String(str), 'binary').toString('base64'); };
 require('events').EventEmitter.defaultMaxListeners = Infinity;
 var chonve_ApiToken = null;
 require('dotenv').config()
@@ -47,7 +48,8 @@ var arrRoom = new Array(), arrWebhook = new Array(), arrToken = {}, flagEvent = 
 var arrAbadon = [];
 var arrDialState = [];
 var arrQueueEvent = [];
-var io = require('socket.io')(server);
+// allowEIO3: the Freshdesk app still loads the socket.io 2.x browser client
+var io = require('socket.io')(server, { allowEIO3: true });
 // var io = require('socket.io').listen(server,{pingTimeout:7000});
 
 //AMI 
@@ -704,7 +706,7 @@ ami.on('queuememberpause', function (data) {
     if (webhook_select != false) {
         let url = webhook_select['webhook_url']['callcenter'];
         params.value.connector_server = process.env.AMI_ALIAS;
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -910,7 +912,7 @@ ami.on('queuemember', function (data) {
     if (webhookselect != false) {
         let url = webhookselect['webhook_url']['callcenter'];
         params.value.connector_server = process.env.AMI_ALIAS;
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -949,7 +951,7 @@ ami.on('queuememberremoved', function (data) {
     params.value.connector_server = process.env.AMI_ALIAS;
     if (webhookselect != false) {
         let url = webhookselect['webhook_url']['callcenter'];
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -987,7 +989,7 @@ ami.on('queuememberadded', function (data) {
     params.value.connector_server = process.env.AMI_ALIAS;
     if (webhookselect != false) {
         let url = webhookselect['webhook_url']['callcenter'];
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -1014,8 +1016,9 @@ function emitData2(event, data, type, check) {
         if (typeof check != 'undefined') {
             if (typeof listUserConnected[key][type] != 'undefined') {
                 if (listUserConnected[key][type].indexOf(check) > -1) {
-                    if (typeof io.sockets.connected[key] != 'undefined' && typeof io.sockets.connected[key].emit != 'undefined' && typeof event != 'undefined') {
-                        io.sockets.connected[key].emit(event, encodeDataToClient(data))
+                    var targetSocket = io.sockets.sockets.get(key);
+                    if (typeof targetSocket != 'undefined' && typeof event != 'undefined') {
+                        targetSocket.emit(event, encodeDataToClient(data))
                     }
                 }
             }
@@ -1029,7 +1032,7 @@ var listUserConnected = new Array();
 //Socket.io logic here
 io.sockets.on('connection', function (socket) {
     socket.setMaxListeners(0);
-    socket.emit('connect');
+    // 'connect' is a reserved event since socket.io 3 (emitting it throws); the client receives it on its own
     socket.on('userConnect', function (clientConnect) {
         if (typeof clientConnect.accountId == 'undefined')
             return;
@@ -1928,7 +1931,7 @@ ami.on('queuesummary', function (data) {
     if (webhookselect != false) {
         let url = webhookselect['webhook_url']['callcenter'];
         // if(url == 'https://freshdesk-cti.mipbx.vn/call') url = 'http://localhost:7101/call';
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -1966,7 +1969,7 @@ ami.on('queuestatus', function (data) {
     if (webhookselect != false) {
         let url = webhookselect['webhook_url']['callcenter'];
         // if(url == 'https://freshdesk-cti.mipbx.vn/call') url = 'http://localhost:7101/call';
-        let requestpost = require('request')
+        let requestpost = require('@cypress/request')
         let options = {
             method: 'post',
             body: params,
@@ -2028,10 +2031,10 @@ function callApi(url = "", message = "") {
     })
 }
 function encodeDataToClient(data) {
-    return new Buffer(JSON.stringify(data)).toString('base64');
+    return Buffer.from(JSON.stringify(data)).toString('base64');
 }
 function encodeDataToBase(data) {
-    return new Buffer(data).toString('base64');
+    return Buffer.from(data).toString('base64');
 }
 function checkRoomByExtensionOrQueues(typeVal, typeCheck = 'ext') {
     roomName = false;
@@ -2223,7 +2226,7 @@ function pushCallLog(webhook_select, uniqueid) {
     }
 }
 function sendGetRequest(url, method) {
-    let request = require('request');
+    let request = require('@cypress/request');
     if (method == 'GET') {
         console.log('*** ' + getTimeFormat(new Date()) + ' | ' + url)
         request.get(url, function (err, res, body) {
@@ -2920,7 +2923,7 @@ ami.on('hangup', function (data) {
     // xu ly abandon
     if (arrAbadon.hasOwnProperty(data.linkedid) && arrAbadon[data.linkedid].is_send == false) {
         arrAbadon[data.linkedid].is_send = true;
-        let requestpost = require('request');
+        let requestpost = require('@cypress/request');
         let options = {
             method: 'post',
             body: arrAbadon[data.linkedid].params,
@@ -3219,7 +3222,7 @@ function sendPostRequestv2(url = '', params) {
     let flag = true;
     params.value.connector_server = process.env.AMI_ALIAS || 'voice_server_1';
     if (flag) {
-        let requestpost = require('request');
+        let requestpost = require('@cypress/request');
         let options = {
             method: 'POST',
             body: params,
