@@ -449,7 +449,7 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && service mariadb start && sleep 5 \
     && BUILD_DB_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') \
     && BUILD_AMI_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') \
-    && mysql -u root -e "CREATE USER IF NOT EXISTS 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; ALTER USER 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; GRANT ALL PRIVILEGES ON asterisk.* TO 'asterisk'@'localhost'; GRANT ALL PRIVILEGES ON asteriskcdrdb.* TO 'asterisk'@'localhost'; FLUSH PRIVILEGES;" \
+    && mysql -u root -e "CREATE USER IF NOT EXISTS 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; ALTER USER 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; CREATE USER IF NOT EXISTS 'asterisk'@'127.0.0.1' IDENTIFIED BY '${BUILD_DB_PASS}'; ALTER USER 'asterisk'@'127.0.0.1' IDENTIFIED BY '${BUILD_DB_PASS}'; GRANT ALL PRIVILEGES ON asterisk.* TO 'asterisk'@'localhost'; GRANT ALL PRIVILEGES ON asteriskcdrdb.* TO 'asterisk'@'localhost'; GRANT ALL PRIVILEGES ON asterisk.* TO 'asterisk'@'127.0.0.1'; GRANT ALL PRIVILEGES ON asteriskcdrdb.* TO 'asterisk'@'127.0.0.1'; FLUSH PRIVILEGES;" \
     && sed -i "s/^[[:space:]]*password[[:space:]]*=>.*/password => ${BUILD_DB_PASS}/g" /etc/asterisk/res_odbc_additional.conf \
     && chmod 640 /etc/asterisk/res_odbc_additional.conf \
     && mkdir -p /var/run/asterisk /var/log/asterisk /var/spool/asterisk /var/lib/asterisk \
@@ -458,7 +458,7 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && asterisk -U asterisk -G asterisk \
     && for i in $(seq 1 15); do asterisk -rx "core show version" && break || sleep 1; done \
     && cd /usr/src/freepbx \
-    && ./install -n --dbuser=asterisk --dbpass="${BUILD_DB_PASS}" --dbname=asterisk --ampmgrpass="${BUILD_AMI_PASS}" \
+    && ./install -n --dbuser=asterisk --dbpass="${BUILD_DB_PASS}" --dbname=asterisk \
     && chmod +x /var/lib/asterisk/bin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/sbin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/local/sbin/fwconsole \
@@ -466,6 +466,9 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && printf '<?php\n$amp_conf["AMPDBUSER"] = "asterisk";\n$amp_conf["AMPDBPASS"] = "%s";\n$amp_conf["AMPDBHOST"] = "localhost";\n$amp_conf["AMPDBPORT"] = "3306";\n$amp_conf["AMPDBNAME"] = "asterisk";\n$amp_conf["AMPDBENGINE"] = "mysql";\n$amp_conf["datasource"] = "";\n\nrequire_once("/var/www/html/admin/bootstrap.php");\n?>\n' "${BUILD_DB_PASS}" > /etc/freepbx.conf \
     && chown asterisk:asterisk /etc/freepbx.conf \
     && chmod 640 /etc/freepbx.conf \
+    && /var/lib/asterisk/bin/fwconsole setting AMPMGRPASS "${BUILD_AMI_PASS}" \
+    && sed -i "s/^[[:space:]]*secret[[:space:]]*=.*/secret = ${BUILD_AMI_PASS}/" /etc/asterisk/manager.conf \
+    && asterisk -rx "manager reload" \
     && /var/lib/asterisk/bin/fwconsole chown \
     && /var/lib/asterisk/bin/fwconsole reload \
     && /var/lib/asterisk/bin/fwconsole ma enablerepo standard extended \
