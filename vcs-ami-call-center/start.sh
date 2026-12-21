@@ -455,8 +455,8 @@ chmod 644 /etc/mysql/mariadb.conf.d/50-server.cnf
 
 # FreePBX Bootstrap DB Port (use localhost unix socket so it works with any DB_BIND_ADDRESS)
 if [ -f /etc/freepbx.conf ]; then
-    sed -i "s/\$amp_conf\[\"AMPDBPORT\"\] = .*/\$amp_conf\[\"AMPDBPORT\"\] = \"${DB_PORT}\";/g" /etc/freepbx.conf
-    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"localhost\";/g" /etc/freepbx.conf
+    sed -i -E "s/([\$]amp_conf\[['\"]AMPDBPORT['\"]\][[:space:]]*=[[:space:]]*).*/\1'${DB_PORT}';/g" /etc/freepbx.conf
+    sed -i -E "s/([\$]amp_conf\[['\"]AMPDBHOST['\"]\][[:space:]]*=[[:space:]]*).*/\1'localhost';/g" /etc/freepbx.conf
 fi
 
 # MariaDB Connector/ODBC Configuration (Pure Local asteriskcdrdb only)
@@ -672,7 +672,7 @@ if [ ! -s "${DB_SECRET_FILE}" ]; then
 fi
 if [ -s "${DB_SECRET_FILE}" ] && [ -f /etc/freepbx.conf ]; then
     ACTIVE_DB_PASS=$(tr -d '\r\n' < "${DB_SECRET_FILE}")
-    sed -i "s/\$amp_conf\[\"AMPDBPASS\"\] = .*/\$amp_conf[\"AMPDBPASS\"] = \"${ACTIVE_DB_PASS}\";/g" /etc/freepbx.conf
+    sed -i -E "s/([\$]amp_conf\[['\"]AMPDBPASS['\"]\][[:space:]]*=[[:space:]]*).*/\1'${ACTIVE_DB_PASS}';/g" /etc/freepbx.conf
     chown asterisk:asterisk /etc/freepbx.conf 2>/dev/null || true
     chmod 640 /etc/freepbx.conf 2>/dev/null || true
 fi

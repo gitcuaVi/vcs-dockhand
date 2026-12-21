@@ -102,7 +102,7 @@ make status
    ```bash
    NEW_PASS=$(openssl rand -hex 24)
    docker exec voicecall-pbx mysql -u root -e "ALTER USER 'asterisk'@'localhost' IDENTIFIED BY '${NEW_PASS}'; FLUSH PRIVILEGES;"
-   docker exec voicecall-pbx sed -i "s/\$amp_conf\[\"AMPDBPASS\"\] = .*/\$amp_conf[\"AMPDBPASS\"] = \"${NEW_PASS}\";/" /etc/freepbx.conf
+   docker exec voicecall-pbx sed -i -E "s/([\$]amp_conf\[['\"]AMPDBPASS['\"]\][[:space:]]*=[[:space:]]*).*/\1'${NEW_PASS}';/" /etc/freepbx.conf
    docker exec voicecall-pbx sed -i "s/^[[:space:]]*password[[:space:]]*=>.*/password => ${NEW_PASS}/" /etc/asterisk/res_odbc_additional.conf
    docker exec voicecall-pbx sh -c "printf '%s\n' '${NEW_PASS}' > /var/lib/mysql/.db_secret_initialized && chmod 600 /var/lib/mysql/.db_secret_initialized"
    ```

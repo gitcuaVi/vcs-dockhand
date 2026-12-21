@@ -46,8 +46,8 @@ fi
 
 # 4. Synchronize FreePBX bootstrap configuration (localhost unix socket works with any DB_BIND_ADDRESS)
 if [ -f /etc/freepbx.conf ]; then
-    sed -i "s/\$amp_conf\[\"AMPDBPORT\"\] = .*/\$amp_conf\[\"AMPDBPORT\"\] = \"${DB_PORT}\";/g" /etc/freepbx.conf
-    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"localhost\";/g" /etc/freepbx.conf
+    sed -i -E "s/([\$]amp_conf\[['\"]AMPDBPORT['\"]\][[:space:]]*=[[:space:]]*).*/\1'${DB_PORT}';/g" /etc/freepbx.conf
+    sed -i -E "s/([\$]amp_conf\[['\"]AMPDBHOST['\"]\][[:space:]]*=[[:space:]]*).*/\1'localhost';/g" /etc/freepbx.conf
 fi
 
 # 5. Synchronize Asterisk Manager (AMI) port, bindaddr & amportal.conf (AMI-3)
