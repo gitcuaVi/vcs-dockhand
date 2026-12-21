@@ -45,6 +45,10 @@ voicecall_vcs/
 | `PJSIP_PORT` | `5060` | UDP/TCP | Primary SIP (PJSIP) signaling port |
 | `SIP_PORT` | `5160` | TCP | Secondary/TLS SIP port |
 | `RTP_START` - `RTP_END` | `10000` - `20000` | UDP | RTP media audio stream port range |
+| `DB_BIND_ADDRESS` | `127.0.0.1` | TCP | MariaDB bind address (`AMI-1`) |
+| `RECORDING_ALLOWED_IPS` | `127.0.0.1 ::1` | TCP | Allowed IPs/CIDRs for recording port `881` (`AMI-2`) |
+| `AMI_BIND_ADDR` | `127.0.0.1` | TCP | Asterisk AMI bind address (`AMI-3`) |
+| `ADMIN_ALLOWED_IPS` | `127.0.0.1 ::1` | TCP | Allowed IPs/CIDRs for FreePBX Web Admin port `80` (`AMI-4`) |
 
 ## 4. Deployment Workflow
 
@@ -88,4 +92,29 @@ make status
   - Denies direct access to dotfiles (`.git`, `.env`, `.ssh`, `.htaccess`).
   - Mitigates CVE-2024-4577 PHP-CGI argument injection patterns.
   - Strictly denies script execution (`.php`, `.phtml`, `.phar`, `.cgi`, `.sh`, `.py`, etc.) across `/var/spool/asterisk` and static asset directories.
-- **Static Recording Isolation (`001-recordings.conf`)**: `php_flag engine off`, `Options -Indexes -ExecCGI -FollowSymLinks`, `AllowOverride None`, and allowlist restricted strictly to audio extensions (`wav`, `mp3`, `ogg`, `gsm`, `ulaw`, `alaw`).
+- **Static Recording Isolation (`001-recordings.conf`)**: `php_flag engine off`, `Options -Indexes -ExecCGI -FollowSymLinks`, `AllowOverride None`, audio-only extension allowlist (`wav`, `mp3`, `ogg`, `gsm`, `ulaw`, `alaw`), restricted by `Require ip ${RECORDING_ALLOWED_IPS}` (`AMI-2`).
+- **Least-Privilege Runtime & Logging (`AMI-5`, `AMI-6`, `AMI-9`)**: Container runs without `privileged: true` (only `NET_RAW`, `NET_ADMIN`), FreePBX module signature check remains enabled (`SIGNATURECHECK=1`), UCP stays disabled, no automatic `upgradeall`/`enableall`, `full` log excludes `debug` with 14-day `logrotate` retention, and sensitive directories (`/var/lib/mysql`, `/etc/asterisk`, `/var/log/asterisk`) use least-privilege permissions.
+
+## 7. Security Deployment Checklist (HDCĐ / MOP)
+
+1. **Initial FreePBX Admin Account (`AMI-4`)**: Immediately after `make up`, access the FreePBX Web Admin portal via the management network (or TLS reverse proxy) matching `ADMIN_ALLOWED_IPS` and create the initial Admin user before opening access to any additional management IP.
+2. **MariaDB Password Rotation for Existing Volumes (`AMI-1`)**: Fresh volumes automatically generate a unique random MariaDB password on first boot (tracked via `/var/lib/mysql/.db_secret_initialized`). For existing volumes upgraded from older images, rotate the password manually:
+   ```bash
+   NEW_PASS=$(openssl rand -hex 24)
+   docker exec voicecall-pbx mysql -u root -e "ALTER USER 'asterisk'@'localhost' IDENTIFIED BY '${NEW_PASS}'; FLUSH PRIVILEGES;"
+   docker exec voicecall-pbx sed -i "s/\$amp_conf\[\"AMPDBPASS\"\] = .*/\$amp_conf[\"AMPDBPASS\"] = \"${NEW_PASS}\";/" /etc/freepbx.conf
+   docker exec voicecall-pbx sed -i "s/^[[:space:]]*password[[:space:]]*=>.*/password => ${NEW_PASS}/" /etc/asterisk/res_odbc_additional.conf
+   docker exec voicecall-pbx sh -c "printf '%s\n' '${NEW_PASS}' > /var/lib/mysql/.db_secret_initialized && chmod 600 /var/lib/mysql/.db_secret_initialized"
+   ```
+   Update the corresponding DB credentials in `cti-backend/.env` if `cti-backend` connects to MariaDB.
+3. **Recording Port IP Restriction (`AMI-2`)**: Set `RECORDING_ALLOWED_IPS="127.0.0.1 ::1 <CTI_BACKEND_IP>"` in `.env` (and enforce host firewall rules on port `881`).
+4. **AMI Binding & CTI Connector User (`AMI-3`)**: Set `AMI_BIND_ADDR` to `127.0.0.1` (or the private LAN IP if `node-connector` runs on another host). Create a dedicated AMI user for `node-connector` in `${DATA_DIR}/etc/asterisk/manager_custom.conf` with strict IP restriction:
+   ```ini
+   [cti_connector]
+   secret = <RANDOM_STRONG_SECRET>
+   deny = 0.0.0.0/0.0.0.0
+   permit = <NODE_CONNECTOR_IP>/255.255.255.255
+   read = system,call,log,verbose,command,agent,user,originate
+   write = system,call,log,verbose,command,agent,user,originate
+   ```
+5. **Reproducible Image Build (`AMI-7`)**: Asterisk (`22.11.0`) and `sngrep` (`v1.10.1`) are version-pinned with checksum/commit verification. When building FreePBX 17 in CI/MOP, pass `--build-arg FREEPBX_SHA256=<expected_sha256>` to verify the downloaded archive. Module upgrades must be executed manually per MOP (`fwconsole ma ...`) with `SIGNATURECHECK=1`.

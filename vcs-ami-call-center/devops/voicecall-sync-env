@@ -20,6 +20,9 @@ PJSIP_PORT=${PJSIP_PORT:-5060}
 SIP_PORT=${SIP_PORT:-5160}
 RTP_START=${RTP_START:-10000}
 RTP_END=${RTP_END:-20000}
+AMI_BIND_ADDR=${AMI_BIND_ADDR:-127.0.0.1}
+AMI_LOCAL_HOST="${AMI_BIND_ADDR}"
+[ "${AMI_LOCAL_HOST}" = "0.0.0.0" ] && AMI_LOCAL_HOST="127.0.0.1"
 
 echo "[VoiceCall-Sync] Enforcing active environment ports:"
 echo "  HTTP: $HTTP_PORT | RECORDING: $RECORDING_PORT | DB: $DB_PORT | AMI: $AMI_PORT | PJSIP: $PJSIP_PORT | SIP: $SIP_PORT"
@@ -36,24 +39,29 @@ if mysql -u root asterisk -e "SELECT 1;" >/dev/null 2>&1; then
     INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpstart', 1, 0, '${RTP_START}') ON DUPLICATE KEY UPDATE data='${RTP_START}';
     INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpend', 1, 0, '${RTP_END}') ON DUPLICATE KEY UPDATE data='${RTP_END}';
     UPDATE freepbx_settings SET value = '${AMI_PORT}' WHERE keyword = 'ASTMANAGERPORT';
-    UPDATE freepbx_settings SET value = '127.0.0.1' WHERE keyword = 'ASTMANAGERHOST';
+    UPDATE freepbx_settings SET value = '${AMI_LOCAL_HOST}' WHERE keyword = 'ASTMANAGERHOST';
     UPDATE freepbx_settings SET value = '22.11.0' WHERE keyword = 'FORCED_ASTVERSION';
     " 2>/dev/null || true
 fi
 
-# 4. Synchronize FreePBX bootstrap configuration
+# 4. Synchronize FreePBX bootstrap configuration (localhost unix socket works with any DB_BIND_ADDRESS)
 if [ -f /etc/freepbx.conf ]; then
     sed -i "s/\$amp_conf\[\"AMPDBPORT\"\] = .*/\$amp_conf\[\"AMPDBPORT\"\] = \"${DB_PORT}\";/g" /etc/freepbx.conf
-    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"127.0.0.1\";/g" /etc/freepbx.conf
+    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"localhost\";/g" /etc/freepbx.conf
 fi
 
-# 5. Synchronize Asterisk Manager (AMI) port & amportal.conf
+# 5. Synchronize Asterisk Manager (AMI) port, bindaddr & amportal.conf (AMI-3)
 if [ -f /etc/asterisk/manager.conf ]; then
-    sed -i "s/^port\s*=.*/port = ${AMI_PORT}/g" /etc/asterisk/manager.conf
+    sed -i "s/^[[:space:]]*port[[:space:]]*=.*/port = ${AMI_PORT}/g" /etc/asterisk/manager.conf
+    if grep -qE '^[[:space:]]*bindaddr[[:space:]]*=' /etc/asterisk/manager.conf; then
+        sed -i "s/^[[:space:]]*bindaddr[[:space:]]*=.*/bindaddr = ${AMI_BIND_ADDR}/g" /etc/asterisk/manager.conf
+    else
+        sed -i "/^\[general\]/a bindaddr = ${AMI_BIND_ADDR}" /etc/asterisk/manager.conf
+    fi
 fi
 if [ -f /etc/amportal.conf ]; then
     sed -i "s/^ASTMANAGERPORT=.*/ASTMANAGERPORT=${AMI_PORT}/g" /etc/amportal.conf
-    sed -i "s/^ASTMANAGERHOST=.*/ASTMANAGERHOST=127.0.0.1/g" /etc/amportal.conf
+    sed -i "s/^ASTMANAGERHOST=.*/ASTMANAGERHOST=${AMI_LOCAL_HOST}/g" /etc/amportal.conf
     if grep -q "^FORCED_ASTVERSION=" /etc/amportal.conf; then
         sed -i "s/FORCED_ASTVERSION=.*/FORCED_ASTVERSION=22.11.0/g" /etc/amportal.conf
     else
@@ -89,16 +97,9 @@ chmod 600 /var/lib/asterisk/.ssh/id_* 2>/dev/null || true
 chmod 644 /var/lib/asterisk/.ssh/id_*.pub 2>/dev/null || true
 chown -R asterisk:asterisk /var/lib/asterisk/.ssh 2>/dev/null || true
 
-# 10. Auto-resolve pending module upgrades/downgrades in safe dependency order
+# 10. Keep signature verification enabled & UCP disabled; module upgrades follow manual MOP (AMI-5)
 if command -v fwconsole >/dev/null 2>&1; then
-    if fwconsole ma list 2>/dev/null | grep -qiE "Pending (upgrade|downgrade)|Disabled"; then
-        echo "[VoiceCall-Sync] Detected modules pending upgrade/downgrade. Resolving foundational modules first..."
-        fwconsole ma install framework --skipchown >/dev/null 2>&1 || true
-        fwconsole ma install userman --skipchown >/dev/null 2>&1 || true
-        fwconsole ma enable framework userman >/dev/null 2>&1 || true
-        fwconsole ma upgradeall >/dev/null 2>&1 || true
-    fi
-    fwconsole ma enableall >/dev/null 2>&1 || true
+    fwconsole ma disable ucp >/dev/null 2>&1 || true
 fi
 
 echo "[VoiceCall-Sync] Environment synchronization completed successfully."

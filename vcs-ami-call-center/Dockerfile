@@ -4,7 +4,10 @@
 FROM debian:bookworm-slim AS builder
 
 ENV DEBIAN_FRONTEND=noninteractive \
-    ASTERISK_VERSION=22-current \
+    ASTERISK_VERSION=22.11.0 \
+    ASTERISK_SHA256=3bd5ee040509a3d3cd9b1ba9520c18e6ec0a7e7981ca68c457dcd36ba3c54d94 \
+    SNGREP_VERSION=v1.10.1 \
+    SNGREP_COMMIT=c1a183f \
     CACHE_BUSTER=20261202-v1
 
 # Install build tools and header libraries
@@ -17,20 +20,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 python3-pip ca-certificates gcc g++ cmake libpcap-dev autotools-dev odbcinst \
     && rm -rf /var/lib/apt/lists/*
 
-# Build sngrep
+# Build sngrep (pinned tag & commit - AMI-7)
 WORKDIR /usr/src
-RUN git clone https://github.com/irontec/sngrep.git \
+RUN git clone --depth 1 --branch "${SNGREP_VERSION}" https://github.com/irontec/sngrep.git \
     && cd sngrep \
+    && git rev-parse HEAD | grep -q "^${SNGREP_COMMIT}" \
     && ./bootstrap.sh \
     && ./configure --enable-unicode --enable-ipv6 \
     && make -j$(nproc) && make install \
     && cd .. && rm -rf sngrep
 
-# Build Asterisk 22 (Streamlined Soundpacks & PJSIP/ODBC modules)
+# Build Asterisk 22 (pinned release + SHA-256 verification - AMI-7)
 WORKDIR /usr/src
-RUN wget https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTERISK_VERSION}.tar.gz \
-    && tar -xzf asterisk-${ASTERISK_VERSION}.tar.gz \
-    && rm asterisk-${ASTERISK_VERSION}.tar.gz \
+RUN wget -q "https://downloads.asterisk.org/pub/telephony/asterisk/releases/asterisk-${ASTERISK_VERSION}.tar.gz" \
+    && echo "${ASTERISK_SHA256}  asterisk-${ASTERISK_VERSION}.tar.gz" | sha256sum -c - \
+    && tar -xzf "asterisk-${ASTERISK_VERSION}.tar.gz" \
+    && rm "asterisk-${ASTERISK_VERSION}.tar.gz" \
     && cd asterisk-22* \
     && contrib/scripts/get_mp3_source.sh \
     && ./configure --prefix=/usr --libdir=/usr/lib --with-pjproject-bundled --with-jansson-bundled --enable-dev-mode --disable-xmldoc \
@@ -102,8 +107,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && apt-get purge -y php*-cgi php*-fpm 2>/dev/null || true \
     && apt-get clean && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /var/log/apt/* /var/log/dpkg.log /tmp/* /var/tmp/*
 
-# 2. Install Node.js 20 & pinned npm version, clean cache immediately
-RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_VERSION}.x | bash - \
+# 2. Install Node.js 20 via signed NodeSource APT keyring (no curl | bash; required by FreePBX 17 pm2/modules - AMI-7)
+RUN mkdir -p /etc/apt/keyrings \
+    && curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
+       | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_${NODE_VERSION}.x nodistro main" \
+       > /etc/apt/sources.list.d/nodesource.list \
+    && apt-get update \
     && apt-get install -y --no-install-recommends nodejs \
     && npm install -g npm@9.9.2 \
     && npm cache clean --force \
@@ -160,15 +170,12 @@ RUN touch /etc/asterisk/cdr.conf /etc/asterisk/cel.conf \
     && echo '[radius]' > /etc/asterisk/cel.conf \
     && echo 'radiuscfg => /etc/radcli/radiusclient.conf' >> /etc/asterisk/cel.conf
 
-# 7. Setup local MariaDB database structure (pure asterisk + asteriskcdrdb)
+# 7. Setup local MariaDB database structure (pure asterisk + asteriskcdrdb; credentials generated randomly at install/init - AMI-1)
 RUN mkdir -p /var/run/mysqld \
     && chown mysql:mysql /var/run/mysqld \
     && echo "#!/bin/sh\nexit 0" > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d \
     && service mariadb start \
     && mysql -e "CREATE DATABASE asterisk; CREATE DATABASE asteriskcdrdb;" \
-    && mysql -e "GRANT ALL PRIVILEGES ON asterisk.* TO asterisk@localhost IDENTIFIED BY 'asterisk';" \
-    && mysql -e "GRANT ALL PRIVILEGES ON asteriskcdrdb.* TO asterisk@localhost IDENTIFIED BY 'asterisk';" \
-    && mysql -e "FLUSH PRIVILEGES;" \
     && service mariadb stop \
     && rm -f /usr/sbin/policy-rc.d
 
@@ -231,7 +238,7 @@ RUN sed -i 's/^\(User\|Group\).*/\1 asterisk/' /etc/apache2/apache2.conf \
     <Directory /var/www/html>
         Options -Indexes -ExecCGI +FollowSymLinks
         AllowOverride All
-        Require all granted
+        Require ip 127.0.0.1 ::1
     </Directory>
     RedirectMatch ^/$ /admin/
     ErrorLog \${APACHE_LOG_DIR}/error.log
@@ -319,7 +326,7 @@ RUN cat > "/etc/asterisk/res_odbc_additional.conf" <<EOF
 enabled => yes
 dsn => MySQL-asteriskcdrdb
 username => asterisk
-password => asterisk
+password => PLACEHOLDER_ROTATED_AT_BUILD_AND_INIT
 pre-connect => yes
 max_connections => 5
 database => asteriskcdrdb
@@ -342,7 +349,7 @@ RUN cat > "/etc/asterisk/manager.conf" <<EOF
 [general]
 enabled = yes
 port = 5038
-bindaddr = 0.0.0.0
+bindaddr = 127.0.0.1
 displayconnects = yes
 #include manager_additional.conf
 #include manager_custom.conf
@@ -381,8 +388,23 @@ queue_log_to_file=yes
 EOF
 
 RUN cat > "/etc/asterisk/logger_logfiles_additional.conf" <<'EOF'
-console => debug,error,notice,verbose,warning
-full => debug,error,notice,warning
+console => error,notice,warning
+full => error,notice,warning
+EOF
+
+RUN mkdir -p /etc/logrotate.d && cat > "/etc/logrotate.d/asterisk" <<'EOF'
+/var/log/asterisk/full /var/log/asterisk/messages /var/log/asterisk/queue_log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    create 640 asterisk asterisk
+    postrotate
+        /usr/sbin/asterisk -rx 'logger reload' >/dev/null 2>&1 || true
+    endscript
+}
 EOF
 
 RUN touch /etc/asterisk/res_odbc_custom.conf /etc/asterisk/logger_general_custom.conf \
@@ -397,7 +419,6 @@ RUN touch /etc/asterisk/res_odbc_custom.conf /etc/asterisk/logger_general_custom
 
 RUN cat > "/opt/pre_reload.sh" <<EOF
 #!/usr/bin/env bash
-echo "UPDATE asterisk.freepbx_settings SET value='0' WHERE keyword='SIGNATURECHECK';" | fwconsole m
 asterisk -rx "database deltree CW"
 EOF
 
@@ -417,36 +438,34 @@ RUN chown -R asterisk:asterisk /etc/asterisk /var/log/asterisk \
     && chmod 755 /var/log/asterisk /opt/pre_reload.sh
 
 # 11. Install FreePBX 17, initialize local database, embed custom dialplans & build compact seed archives
+# Note (AMI-7): Upstream freepbx-17.0-latest.tgz is a rolling pointer; pass --build-arg FREEPBX_SHA256=<sha256> in CI/MOP to enforce checksum verification.
+ARG FREEPBX_SHA256=""
 WORKDIR /usr/src
-RUN wget https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEPBX_VERSION}-latest.tgz \
-    && tar xvf freepbx-${FREEPBX_VERSION}-latest.tgz \
-    && rm -f freepbx-${FREEPBX_VERSION}-latest.tgz \
+RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEPBX_VERSION}-latest.tgz" \
+    && if [ -n "${FREEPBX_SHA256}" ]; then echo "${FREEPBX_SHA256}  freepbx-${FREEPBX_VERSION}-latest.tgz" | sha256sum -c -; fi \
+    && tar xzf "freepbx-${FREEPBX_VERSION}-latest.tgz" \
+    && rm -f "freepbx-${FREEPBX_VERSION}-latest.tgz" \
     && echo "#!/bin/sh\nexit 0" > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d \
     && service mariadb start && sleep 5 \
+    && BUILD_DB_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') \
+    && BUILD_AMI_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n') \
+    && mysql -u root -e "CREATE USER IF NOT EXISTS 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; ALTER USER 'asterisk'@'localhost' IDENTIFIED BY '${BUILD_DB_PASS}'; GRANT ALL PRIVILEGES ON asterisk.* TO 'asterisk'@'localhost'; GRANT ALL PRIVILEGES ON asteriskcdrdb.* TO 'asterisk'@'localhost'; FLUSH PRIVILEGES;" \
+    && sed -i "s/^[[:space:]]*password[[:space:]]*=>.*/password => ${BUILD_DB_PASS}/g" /etc/asterisk/res_odbc_additional.conf \
+    && chmod 640 /etc/asterisk/res_odbc_additional.conf \
     && mkdir -p /var/run/asterisk /var/log/asterisk /var/spool/asterisk /var/lib/asterisk \
     && chown -R asterisk:asterisk /var/run/asterisk /var/log/asterisk /var/spool/asterisk /var/lib/asterisk /etc/asterisk \
-    && chmod 775 /var/run/asterisk \
+    && chmod 750 /var/run/asterisk \
     && asterisk -U asterisk -G asterisk \
     && for i in $(seq 1 15); do asterisk -rx "core show version" && break || sleep 1; done \
     && cd /usr/src/freepbx \
-    && ./install -n --dbuser=asterisk --dbpass=asterisk --dbname=asterisk \
+    && ./install -n --dbuser=asterisk --dbpass="${BUILD_DB_PASS}" --dbname=asterisk --ampmgrpass="${BUILD_AMI_PASS}" \
     && chmod +x /var/lib/asterisk/bin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/sbin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/local/sbin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/bin/fwconsole \
-    && echo '<?php' > /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBUSER"] = "asterisk";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBPASS"] = "asterisk";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBHOST"] = "127.0.0.1";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBPORT"] = "3306";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBNAME"] = "asterisk";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["AMPDBENGINE"] = "mysql";' >> /etc/freepbx.conf \
-    && echo '$amp_conf["datasource"] = "";' >> /etc/freepbx.conf \
-    && echo '' >> /etc/freepbx.conf \
-    && echo 'require_once("/var/www/html/admin/bootstrap.php");' >> /etc/freepbx.conf \
-    && echo '?>' >> /etc/freepbx.conf \
+    && printf '<?php\n$amp_conf["AMPDBUSER"] = "asterisk";\n$amp_conf["AMPDBPASS"] = "%s";\n$amp_conf["AMPDBHOST"] = "localhost";\n$amp_conf["AMPDBPORT"] = "3306";\n$amp_conf["AMPDBNAME"] = "asterisk";\n$amp_conf["AMPDBENGINE"] = "mysql";\n$amp_conf["datasource"] = "";\n\nrequire_once("/var/www/html/admin/bootstrap.php");\n?>\n' "${BUILD_DB_PASS}" > /etc/freepbx.conf \
     && chown asterisk:asterisk /etc/freepbx.conf \
-    && chmod 644 /etc/freepbx.conf \
+    && chmod 640 /etc/freepbx.conf \
     && /var/lib/asterisk/bin/fwconsole chown \
     && /var/lib/asterisk/bin/fwconsole reload \
     && /var/lib/asterisk/bin/fwconsole ma enablerepo standard extended \
@@ -454,7 +473,7 @@ RUN wget https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEPBX_V
     && /var/lib/asterisk/bin/fwconsole ma disable ucp \
     && /var/lib/asterisk/bin/fwconsole reload \
     && mysql -u root asteriskcdrdb -e "CREATE TABLE IF NOT EXISTS queue_log (id INT PRIMARY KEY AUTO_INCREMENT, time VARCHAR(26) DEFAULT NULL, callid VARCHAR(32) DEFAULT NULL, queuename VARCHAR(32) DEFAULT NULL, agent VARCHAR(32) DEFAULT NULL, event VARCHAR(32) DEFAULT NULL, data1 VARCHAR(100) DEFAULT NULL, data2 VARCHAR(100) DEFAULT NULL, data3 VARCHAR(100) DEFAULT NULL, data4 VARCHAR(100) DEFAULT NULL, data5 VARCHAR(100) DEFAULT NULL, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP);" \
-    && mysql -u root asterisk -e "UPDATE freepbx_settings SET value='yes' WHERE keyword='DEVICE_SIP_SENDRPID'; UPDATE freepbx_settings SET value='90' WHERE keyword='TRUNK_RING_TIMER'; UPDATE freepbx_settings SET value='WAV' WHERE keyword='MIXMON_FORMAT'; UPDATE freepbx_settings SET value='Asia/Ho_Chi_Minh' WHERE keyword='PHPTIMEZONE'; UPDATE freepbx_settings SET value='1' WHERE keyword IN ('AMPDISABLELOG','PM2DISABLELOG','AS_DISPLAY_READONLY_SETTINGS','AS_OVERRIDE_READONLY','SYS_STATS_DISABLE','DEVICE_REMOVE_MAILBOX','SERVERINTITLE','MODULEADMINWGET'); UPDATE freepbx_settings SET value='0' WHERE keyword IN ('CEL_ENABLED','SIGNATURECHECK','VIEW_FW_STATUS','LAUNCH_AGI_AS_FASTAGI','AMPBADNUMBER','LOG_OUT_MESSAGES','USERESMWIBLF'); UPDATE freepbx_settings SET value='/opt/pre_reload.sh' WHERE keyword='PRE_RELOAD';" \
+    && mysql -u root asterisk -e "UPDATE freepbx_settings SET value='yes' WHERE keyword='DEVICE_SIP_SENDRPID'; UPDATE freepbx_settings SET value='90' WHERE keyword='TRUNK_RING_TIMER'; UPDATE freepbx_settings SET value='WAV' WHERE keyword='MIXMON_FORMAT'; UPDATE freepbx_settings SET value='Asia/Ho_Chi_Minh' WHERE keyword='PHPTIMEZONE'; UPDATE freepbx_settings SET value='1' WHERE keyword IN ('SIGNATURECHECK','AMPDISABLELOG','PM2DISABLELOG','AS_DISPLAY_READONLY_SETTINGS','AS_OVERRIDE_READONLY','SYS_STATS_DISABLE','DEVICE_REMOVE_MAILBOX','SERVERINTITLE','MODULEADMINWGET'); UPDATE freepbx_settings SET value='0' WHERE keyword IN ('CEL_ENABLED','VIEW_FW_STATUS','LAUNCH_AGI_AS_FASTAGI','AMPBADNUMBER','LOG_OUT_MESSAGES','USERESMWIBLF'); UPDATE freepbx_settings SET value='/opt/pre_reload.sh' WHERE keyword='PRE_RELOAD';" \
     && /var/lib/asterisk/bin/fwconsole stop || true \
     && asterisk -rx "core stop now" || true \
     && service mariadb stop \
@@ -480,7 +499,7 @@ RUN wget https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEPBX_V
     && find / -type f -name "known_hosts" -delete 2>/dev/null || true \
     && find / -type f -name "authorized_keys" -delete 2>/dev/null || true \
     && chown -R asterisk:asterisk /etc/freepbx.conf /var/www/html /var/lib/asterisk \
-    && chmod 644 /etc/freepbx.conf \
+    && chmod 640 /etc/freepbx.conf \
     && chmod -R 755 /var/www/html /var/lib/asterisk \
     && usermod -a -G asterisk www-data \
     && usermod -a -G www-data asterisk \

@@ -84,8 +84,14 @@ for dialplan_file in extensions_custom.conf extensions_override_freepbx.conf; do
     fi
 done
 
-echo "6. Setting host directory permissions..."
-chmod -R 775 "$DATA_DIR"
+echo "6. Setting least-privilege host directory permissions (AMI-9)..."
+chmod 700 "$DATA_DIR/var/lib/mysql" 2>/dev/null || true
+chmod 750 "$DATA_DIR/etc/asterisk" "$DATA_DIR/var/log/asterisk" 2>/dev/null || true
+find "$DATA_DIR/etc/asterisk" -type d -exec chmod 750 {} + 2>/dev/null || true
+find "$DATA_DIR/etc/asterisk" -type f -exec chmod 640 {} + 2>/dev/null || true
+find "$DATA_DIR/var/log/asterisk" -type d -exec chmod 750 {} + 2>/dev/null || true
+find "$DATA_DIR/var/log/asterisk" -type f -exec chmod 640 {} + 2>/dev/null || true
+chmod 755 "$DATA_DIR/var/www/html" "$DATA_DIR/var/spool/asterisk" "$DATA_DIR/var/lib/asterisk" 2>/dev/null || true
 if [ -d "$DATA_DIR/var/lib/asterisk/.ssh" ]; then
     chmod 700 "$DATA_DIR/var/lib/asterisk/.ssh" 2>/dev/null || true
     chmod 600 "$DATA_DIR/var/lib/asterisk/.ssh"/* 2>/dev/null || true

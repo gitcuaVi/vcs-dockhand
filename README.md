@@ -1,4 +1,4 @@
-﻿# VCS Call Center - dịch vụ chạy trên Dockhand
+# VCS Call Center - dịch vụ chạy trên Dockhand
 
 Repo này chứa các dịch vụ backend, sắp theo đúng cấu trúc của các repo VCS (mỗi thư mục cấp một ứng dụng tương ứng một repo). App giao diện (Softphone, Full Page, Ticket nav) chạy trên Freshdesk Cloud và không nằm ở đây.
 
@@ -18,7 +18,7 @@ Chưa gồm bộ WebRTC phía proxy (miwebrtc, db_miwebrtc, rtpengine). WebRTC d
 
 Hai stack riêng:
 
-1. **Tổng đài**: compose ở `vcs-ami-call-center/docker-compose.yml` (network host, privileged). Triển khai trước. Biến theo `vcs-ami-call-center/.env.example`.
+1. **Tổng đài**: compose ở `vcs-ami-call-center/docker-compose.yml` (network host, `cap_add: NET_RAW/NET_ADMIN`, không dùng `privileged`). Triển khai trước. Biến theo `vcs-ami-call-center/.env.example`.
 2. **Dịch vụ CTI**: compose ở `vcs-be-call-center/docker-compose.yml` (MariaDB, cti-backend, cti-scheduler, nginx-cti, micti). Biến theo `vcs-be-call-center/deploy/.env.example`. `cti-backend` build từ gốc `vcs-be-call-center/`.
 
 Lưu ý: Dockhand chỉ chép thư mục chứa file compose vào thư mục stack, nên compose phải nằm ở thư mục chứa đủ Dockerfile và các thư mục phụ nó dùng (không đặt compose trong `deploy/` rồi dùng `context: ..`).

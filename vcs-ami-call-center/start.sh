@@ -13,6 +13,14 @@ PJSIP_PORT=${PJSIP_PORT:-5060}
 SIP_PORT=${SIP_PORT:-5160}
 RTP_START=${RTP_START:-10000}
 RTP_END=${RTP_END:-20000}
+DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}
+AMI_BIND_ADDR=${AMI_BIND_ADDR:-127.0.0.1}
+AMI_LOCAL_HOST="${AMI_BIND_ADDR}"
+[ "${AMI_LOCAL_HOST}" = "0.0.0.0" ] && AMI_LOCAL_HOST="127.0.0.1"
+RECORDING_ALLOWED_IPS=$(echo "${RECORDING_ALLOWED_IPS:-127.0.0.1 ::1}" | tr ',' ' ' | xargs)
+ADMIN_ALLOWED_IPS=$(echo "${ADMIN_ALLOWED_IPS:-127.0.0.1 ::1}" | tr ',' ' ' | xargs)
+[ -z "${RECORDING_ALLOWED_IPS}" ] && RECORDING_ALLOWED_IPS="127.0.0.1 ::1"
+[ -z "${ADMIN_ALLOWED_IPS}" ] && ADMIN_ALLOWED_IPS="127.0.0.1 ::1"
 
 # Defensive guard against Asterisk ARI / WebRTC port 8088 collision
 if [ "${HTTP_PORT}" = "8088" ]; then
@@ -35,8 +43,13 @@ PJSIP_PORT=${PJSIP_PORT}
 SIP_PORT=${SIP_PORT}
 RTP_START=${RTP_START}
 RTP_END=${RTP_END}
+DB_BIND_ADDRESS='${DB_BIND_ADDRESS}'
+AMI_BIND_ADDR='${AMI_BIND_ADDR}'
+RECORDING_ALLOWED_IPS='${RECORDING_ALLOWED_IPS}'
+ADMIN_ALLOWED_IPS='${ADMIN_ALLOWED_IPS}'
 EOF
-chmod 644 /etc/voicecall.env
+chown root:asterisk /etc/voicecall.env 2>/dev/null || true
+chmod 640 /etc/voicecall.env
 
 echo "=================================================="
 echo "Starting VoiceCall PBX Container"
@@ -326,15 +339,27 @@ rm -f /run/mysqld/mysqld.sock /run/mysqld/mysqld.pid /tmp/mysql.sock 2>/dev/null
 rm -f /var/run/asterisk/asterisk.pid /var/run/asterisk/asterisk.ctl 2>/dev/null || true
 mkdir -p /run/mysqld /var/run/asterisk /var/log/asterisk /var/log/asterisk/cdr-custom /var/log/asterisk/cdr-csv /var/lib/asterisk /var/spool/asterisk /var/spool/asterisk/backup /var/spool/asterisk/monitor
 chown -R mysql:mysql /run/mysqld /var/lib/mysql
-chmod 777 /run/mysqld
+chmod 755 /run/mysqld
+chmod 700 /var/lib/mysql 2>/dev/null || true
 
-# Fast permission sync (avoid recursive chown on /var/spool/asterisk/monitor)
-echo "[Init] Setting up directory permissions..."
+# Fast least-privilege permission sync (avoid recursive chown on /var/spool/asterisk/monitor)
+echo "[Init] Setting up least-privilege directory permissions..."
 chown -R asterisk:asterisk /var/run/asterisk /var/log/asterisk /var/lib/asterisk /etc/asterisk /var/www/html 2>/dev/null || true
-chmod -R 775 /var/run/asterisk /var/log/asterisk /var/lib/asterisk /etc/asterisk /var/www/html 2>/dev/null || true
+chmod 750 /var/run/asterisk /var/log/asterisk /etc/asterisk 2>/dev/null || true
+find /etc/asterisk -type d -exec chmod 750 {} + 2>/dev/null || true
+find /etc/asterisk -type f -exec chmod 640 {} + 2>/dev/null || true
+find /var/log/asterisk -type d -exec chmod 750 {} + 2>/dev/null || true
+find /var/log/asterisk -type f -exec chmod 640 {} + 2>/dev/null || true
+find /var/www/html -type d -exec chmod 755 {} + 2>/dev/null || true
+find /var/www/html -type f -exec chmod 644 {} + 2>/dev/null || true
+chmod 755 /var/lib/asterisk 2>/dev/null || true
+if [ -f /etc/freepbx.conf ]; then
+    chown asterisk:asterisk /etc/freepbx.conf 2>/dev/null || true
+    chmod 640 /etc/freepbx.conf 2>/dev/null || true
+fi
 
 chown asterisk:asterisk /var/spool/asterisk /var/spool/asterisk/monitor /var/spool/asterisk/backup 2>/dev/null || true
-chmod 775 /var/spool/asterisk /var/spool/asterisk/monitor /var/spool/asterisk/backup 2>/dev/null || true
+chmod 750 /var/spool/asterisk /var/spool/asterisk/monitor /var/spool/asterisk/backup 2>/dev/null || true
 
 # ------------------------------------------------------------------------------
 # SSH & Backup/Restore Environment Setup
@@ -412,7 +437,7 @@ tmpdir                  = /tmp
 lc-messages-dir         = /usr/share/mysql
 lc-messages             = en_US
 skip-external-locking
-bind-address            = 0.0.0.0
+bind-address            = ${DB_BIND_ADDRESS}
 expire_logs_days        = 10
 character-set-server    = utf8mb4
 collation-server        = utf8mb4_general_ci
@@ -428,10 +453,10 @@ EOF
 chown mysql:mysql /etc/mysql/mariadb.conf.d/50-server.cnf
 chmod 644 /etc/mysql/mariadb.conf.d/50-server.cnf
 
-# FreePBX Bootstrap DB Port
+# FreePBX Bootstrap DB Port (use localhost unix socket so it works with any DB_BIND_ADDRESS)
 if [ -f /etc/freepbx.conf ]; then
     sed -i "s/\$amp_conf\[\"AMPDBPORT\"\] = .*/\$amp_conf\[\"AMPDBPORT\"\] = \"${DB_PORT}\";/g" /etc/freepbx.conf
-    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"127.0.0.1\";/g" /etc/freepbx.conf
+    sed -i "s/\$amp_conf\[\"AMPDBHOST\"\] = .*/\$amp_conf\[\"AMPDBHOST\"\] = \"localhost\";/g" /etc/freepbx.conf
 fi
 
 # MariaDB Connector/ODBC Configuration (Pure Local asteriskcdrdb only)
@@ -485,13 +510,23 @@ option=3
 Charset=utf8mb4
 EOF
 
-# AMI Port & Host in Asterisk configs
+# AMI Port & Bind Address in Asterisk configs (AMI-3)
 if [ -f /etc/asterisk/manager.conf ]; then
-    sed -i "s/port = [0-9]*/port = ${AMI_PORT}/g" /etc/asterisk/manager.conf
+    sed -i "s/^[[:space:]]*port[[:space:]]*=.*/port = ${AMI_PORT}/g" /etc/asterisk/manager.conf
+    if grep -qE '^[[:space:]]*bindaddr[[:space:]]*=' /etc/asterisk/manager.conf; then
+        sed -i "s/^[[:space:]]*bindaddr[[:space:]]*=.*/bindaddr = ${AMI_BIND_ADDR}/g" /etc/asterisk/manager.conf
+    else
+        sed -i "/^\[general\]/a bindaddr = ${AMI_BIND_ADDR}" /etc/asterisk/manager.conf
+    fi
+fi
+if [ "${AMI_LOCAL_HOST}" != "127.0.0.1" ]; then
+    set_managed_block "${AST_ETC}/manager_custom.conf" ami-local-permit "$(printf '[admin](+)\npermit=%s/255.255.255.255' "${AMI_LOCAL_HOST}")"
+else
+    set_managed_block "${AST_ETC}/manager_custom.conf" ami-local-permit ""
 fi
 if [ -f /etc/amportal.conf ]; then
     sed -i "s/ASTMANAGERPORT=[0-9]*/ASTMANAGERPORT=${AMI_PORT}/g" /etc/amportal.conf
-    sed -i "s/ASTMANAGERHOST=.*/ASTMANAGERHOST=127.0.0.1/g" /etc/amportal.conf
+    sed -i "s/ASTMANAGERHOST=.*/ASTMANAGERHOST=${AMI_LOCAL_HOST}/g" /etc/amportal.conf
     if grep -q "^FORCED_ASTVERSION=" /etc/amportal.conf; then
         sed -i "s/FORCED_ASTVERSION=.*/FORCED_ASTVERSION=22.11.0/g" /etc/amportal.conf
     else
@@ -573,7 +608,7 @@ cat > /etc/apache2/sites-available/000-default.conf <<EOF
     <Directory /var/www/html>
         Options -Indexes -ExecCGI +FollowSymLinks
         AllowOverride All
-        Require all granted
+        Require ip ${ADMIN_ALLOWED_IPS}
     </Directory>
 
     RedirectMatch ^/$ /admin/
@@ -597,7 +632,7 @@ if [ -n "${RECORDING_PORT}" ] && [ "${RECORDING_PORT}" != "${HTTP_PORT}" ]; then
         php_flag engine off
         Require all denied
         <FilesMatch "(?i)\.(wav|mp3|ogg|gsm|ulaw|alaw)$">
-            Require all granted
+            Require ip ${RECORDING_ALLOWED_IPS}
         </FilesMatch>
     </Directory>
 
@@ -618,6 +653,30 @@ echo "Starting MariaDB..."
 service mariadb start
 ln -sf /run/mysqld/mysqld.sock /tmp/mysql.sock 2>/dev/null || true
 
+# First-init MariaDB password rotation (AMI-1): unique random password persisted in volume
+# Also re-syncs /etc/freepbx.conf (non-volume file) on container recreate so FreePBX stays connected.
+DB_SECRET_FILE="/var/lib/mysql/.db_secret_initialized"
+if [ ! -s "${DB_SECRET_FILE}" ]; then
+    NEW_DB_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+    if mysql -u root -e "ALTER USER IF EXISTS 'asterisk'@'localhost' IDENTIFIED BY '${NEW_DB_PASS}'; ALTER USER IF EXISTS 'asterisk'@'127.0.0.1' IDENTIFIED BY '${NEW_DB_PASS}'; FLUSH PRIVILEGES;" 2>/dev/null; then
+        printf '%s\n' "${NEW_DB_PASS}" > "${DB_SECRET_FILE}"
+        chown root:root "${DB_SECRET_FILE}" 2>/dev/null || true
+        chmod 600 "${DB_SECRET_FILE}" 2>/dev/null || true
+        if [ -f /etc/asterisk/res_odbc_additional.conf ]; then
+            sed -i "s/^[[:space:]]*password[[:space:]]*=>.*/password => ${NEW_DB_PASS}/g" /etc/asterisk/res_odbc_additional.conf
+            chown asterisk:asterisk /etc/asterisk/res_odbc_additional.conf 2>/dev/null || true
+            chmod 640 /etc/asterisk/res_odbc_additional.conf 2>/dev/null || true
+        fi
+        echo "[Security] Rotated initial MariaDB password for 'asterisk' inside persistent volume."
+    fi
+fi
+if [ -s "${DB_SECRET_FILE}" ] && [ -f /etc/freepbx.conf ]; then
+    ACTIVE_DB_PASS=$(tr -d '\r\n' < "${DB_SECRET_FILE}")
+    sed -i "s/\$amp_conf\[\"AMPDBPASS\"\] = .*/\$amp_conf[\"AMPDBPASS\"] = \"${ACTIVE_DB_PASS}\";/g" /etc/freepbx.conf
+    chown asterisk:asterisk /etc/freepbx.conf 2>/dev/null || true
+    chmod 640 /etc/freepbx.conf 2>/dev/null || true
+fi
+
 # Update SIP/PJSIP port settings in local MariaDB
 mysql -u root asterisk -e "
 INSERT INTO kvstore_Sipsettings (\`key\`, \`val\`, \`type\`, \`id\`) VALUES ('udpport-0.0.0.0', '${PJSIP_PORT}', NULL, 'noid') ON DUPLICATE KEY UPDATE val='${PJSIP_PORT}';
@@ -628,7 +687,7 @@ INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('bindport', 1, 0, '${
 INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpstart', 1, 0, '${RTP_START}') ON DUPLICATE KEY UPDATE data='${RTP_START}';
 INSERT INTO sipsettings (keyword, seq, type, data) VALUES ('rtpend', 1, 0, '${RTP_END}') ON DUPLICATE KEY UPDATE data='${RTP_END}';
 UPDATE freepbx_settings SET value='${AMI_PORT}' WHERE keyword='ASTMANAGERPORT';
-UPDATE freepbx_settings SET value='127.0.0.1' WHERE keyword='ASTMANAGERHOST';
+UPDATE freepbx_settings SET value='${AMI_LOCAL_HOST}' WHERE keyword='ASTMANAGERHOST';
 UPDATE freepbx_settings SET value='22.11.0' WHERE keyword='FORCED_ASTVERSION';
 " 2>/dev/null || true
 
@@ -653,9 +712,10 @@ foreach ($commands as $command) {
 HOOKEOF
 chmod +x /usr/local/bin/postrestorecommands
 
-# Sanitize pre_reload.sh & ensure executable
+# Sanitize pre_reload.sh & ensure SIGNATURECHECK is not disabled (AMI-5)
 if [ -f /opt/pre_reload.sh ]; then
     sed -i "s/\r$//" /opt/pre_reload.sh 2>/dev/null || true
+    sed -i "/SIGNATURECHECK/d" /opt/pre_reload.sh 2>/dev/null || true
     chmod +x /opt/pre_reload.sh 2>/dev/null || true
 fi
 
@@ -699,8 +759,8 @@ echo "Waiting for Asterisk & AMI to be fully ready..."
 for i in $(seq 1 30); do
     boot_status=$(asterisk -rx "core waitfullybooted" 2>&1 || true)
     if [[ "$boot_status" == *"Asterisk has fully booted"* ]]; then
-        if (echo > /dev/tcp/127.0.0.1/${AMI_PORT}) >/dev/null 2>&1; then
-            echo "Asterisk is fully booted and AMI port ${AMI_PORT} is open."
+        if (echo > /dev/tcp/${AMI_LOCAL_HOST}/${AMI_PORT}) >/dev/null 2>&1; then
+            echo "Asterisk is fully booted and AMI port ${AMI_LOCAL_HOST}:${AMI_PORT} is open."
             break
         fi
     fi

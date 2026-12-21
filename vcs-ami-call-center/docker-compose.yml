@@ -8,7 +8,6 @@ services:
     hostname: ${PBX_HOSTNAME:-voicecall-pbx}
     network_mode: host
     restart: always
-    privileged: true
     cap_add:
       - NET_RAW
       - NET_ADMIN
@@ -23,6 +22,10 @@ services:
       - SIP_PORT=${SIP_PORT:-5160}
       - RTP_START=${RTP_START:-10000}
       - RTP_END=${RTP_END:-20000}
+      - DB_BIND_ADDRESS=${DB_BIND_ADDRESS:-127.0.0.1}
+      - RECORDING_ALLOWED_IPS=${RECORDING_ALLOWED_IPS:-127.0.0.1 ::1}
+      - AMI_BIND_ADDR=${AMI_BIND_ADDR:-127.0.0.1}
+      - ADMIN_ALLOWED_IPS=${ADMIN_ALLOWED_IPS:-127.0.0.1 ::1}
       - PBX_EXTERNAL_IP=${PBX_EXTERNAL_IP:-}
       - PBX_LOCAL_NETS=${PBX_LOCAL_NETS:-}
       - PBX_INTERNAL_IP=${PBX_INTERNAL_IP:-}
