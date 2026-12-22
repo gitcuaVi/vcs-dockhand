@@ -12,6 +12,7 @@ use App\Services\MitekNative\SharedTables;
  *
  * - Chỉ có 1 tenant dùng hàng đợi: dùng tenant đó (không cần so khớp).
  * - Từ 2 tenant: số hàng đợi / hotline phải khớp đúng 1 tenant, khớp 0 hoặc nhiều tenant thì không xác định (null).
+ * - Chưa tenant nào publish hàng đợi: chỉ xác định được khi cả hệ thống có đúng 1 tenant, không lấy tạm tenant đầu tiên.
  */
 final class MissedCallTenantResolver
 {
@@ -45,10 +46,7 @@ final class MissedCallTenantResolver
             return $tenantIds[0];
         }
         if ($tenantIds === []) {
-            // Chưa tenant nào publish hàng đợi: giữ cách cũ, dùng tenant đầu tiên
-            $first = (int) (SharedTables::table('groups')->orderBy('id')->value('id') ?? 0);
-
-            return $first > 0 ? $first : null;
+            return self::onlyTenant();
         }
         if ($queue === '') {
             return null;
@@ -63,6 +61,14 @@ final class MissedCallTenantResolver
         }
 
         return count($matched) === 1 ? array_key_first($matched) : null;
+    }
+
+    /** Tenant duy nhất của hệ thống; null khi chưa có tenant hoặc có từ 2 tenant */
+    public static function onlyTenant(): ?int
+    {
+        $ids = SharedTables::table('groups')->limit(2)->pluck('id');
+
+        return $ids->count() === 1 ? (int) $ids->first() : null;
     }
 
     /**

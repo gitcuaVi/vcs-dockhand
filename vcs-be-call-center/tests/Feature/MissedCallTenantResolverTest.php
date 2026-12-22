@@ -50,9 +50,22 @@ final class MissedCallTenantResolverTest extends TestCase
     }
 
     #[Test]
-    public function without_any_published_queue_the_first_tenant_is_used_as_before(): void
+    public function without_any_published_queue_only_a_single_tenant_system_is_resolved(): void
     {
-        $this->assertSame(1, MissedCallTenantResolver::resolve('20000'));
+        $this->assertNull(MissedCallTenantResolver::resolve('20000'), 'Có 2 tenant thì không lấy tạm tenant đầu tiên');
+
+        DB::table('groups')->where('id', 1)->delete();
+
+        $this->assertSame(2, MissedCallTenantResolver::resolve('20000'));
+    }
+
+    #[Test]
+    public function a_system_without_any_tenant_resolves_nothing(): void
+    {
+        DB::table('groups')->delete();
+
+        $this->assertNull(MissedCallTenantResolver::resolve('20000'));
+        $this->assertNull(MissedCallTenantResolver::onlyTenant());
     }
 
     #[Test]

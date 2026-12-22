@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\FreshdeskConfig;
 use App\Models\Group;
 use App\Services\CallbackCaseSync;
+use App\Services\PhoneMask;
 use Illuminate\Console\Command;
 
 /**
@@ -36,8 +37,10 @@ class SyncCallbackCases extends Command
                 });
             } catch (\Throwable $e) {
                 $hasError = true;
-                $this->error("[SyncCallbackCases] Tenant {$tenant->id}: ".$e->getMessage());
-                \Log::error("[SyncCallbackCases] Tenant {$tenant->id}: ".$e->getMessage(), ['trace' => $e->getTraceAsString()]);
+                // Câu SQL lỗi có thể kèm số khách của callback_cases (finding N11)
+                $error = PhoneMask::scrub($e->getMessage());
+                $this->error("[SyncCallbackCases] Tenant {$tenant->id}: ".$error);
+                \Log::error("[SyncCallbackCases] Tenant {$tenant->id}: ".$error, ['trace' => PhoneMask::scrub($e->getTraceAsString())]);
             }
         }
 

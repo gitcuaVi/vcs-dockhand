@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Freshdesk;
 
+use App\Services\PhoneMask;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -72,7 +73,7 @@ final class FreshdeskApi
                 ->get("https://{$this->domain}{$path}", $query);
         } catch (Throwable $e) {
             // Chi tiết lỗi (máy chủ, proxy, chứng chỉ) chỉ ghi log, không trả cho người dùng
-            Log::warning("[FreshdeskApi] Không kết nối được {$this->domain}{$path}: ".$e->getMessage());
+            Log::warning("[FreshdeskApi] Không kết nối được {$this->domain}{$path}: ".PhoneMask::scrub($e->getMessage()));
             throw new FreshdeskLookupFailed(504, 'Không kết nối được Freshdesk. Vui lòng thử lại sau.');
         }
 
@@ -95,7 +96,7 @@ final class FreshdeskApi
             $response = Http::timeout(self::HTTP_TIMEOUT_SECONDS)->withBasicAuth($this->apiKey, 'X')->acceptJson()
                 ->put("https://{$this->domain}{$path}", $payload);
         } catch (Throwable $e) {
-            Log::warning("[FreshdeskApi] Không kết nối được {$this->domain}{$path}: ".$e->getMessage());
+            Log::warning("[FreshdeskApi] Không kết nối được {$this->domain}{$path}: ".PhoneMask::scrub($e->getMessage()));
             throw new FreshdeskLookupFailed(504, 'Không kết nối được Freshdesk. Vui lòng thử lại sau.');
         }
 
@@ -165,7 +166,7 @@ final class FreshdeskApi
         }
         if (! $response->successful()) {
             $cause = $response->json('description') ?? $response->json('message') ?? $response->json('errors.0.message') ?? 'Freshdesk không trả nguyên nhân';
-            Log::warning("[FreshdeskApi] HTTP {$response->status()} ({$path}): ".mb_substr((string) $cause, 0, 200));
+            Log::warning("[FreshdeskApi] HTTP {$response->status()} ({$path}): ".PhoneMask::scrub(mb_substr((string) $cause, 0, 200)));
             throw new FreshdeskLookupFailed($response->status(), "Freshdesk trả lỗi HTTP {$response->status()}.");
         }
         if ($remaining !== '' && (int) $remaining < 5) {

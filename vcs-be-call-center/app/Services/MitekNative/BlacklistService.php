@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\MitekNative;
 
+use App\Services\PhoneMask;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -64,7 +65,7 @@ final class BlacklistService
                 'created_at' => now()->format('Y-m-d H:i:s'), 'reason' => $reason, 'voice_server' => null, 'created_by' => null,
             ]);
         } catch (Throwable $e) {
-            Log::error('[Blacklist] Ghi customer_blacklist lỗi: '.$e->getMessage());
+            Log::error('[Blacklist] Ghi customer_blacklist lỗi: '.PhoneMask::scrub($e->getMessage()));
 
             return ['code' => 400, 'message' => 'add blacklist failed'];
         }

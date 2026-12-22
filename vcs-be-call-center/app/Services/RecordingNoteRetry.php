@@ -84,7 +84,7 @@ final class RecordingNoteRetry
                 'recording_note_error' => null,
             ]);
         } catch (Throwable $e) {
-            Log::warning("[RecordingNoteRetry] Không đánh dấu được Note chờ thử lại cho cuộc gọi {$uniqueId}: ".$e->getMessage());
+            Log::warning("[RecordingNoteRetry] Không đánh dấu được Note chờ thử lại cho cuộc gọi {$uniqueId}: ".PhoneMask::scrub($e->getMessage()));
         }
     }
 

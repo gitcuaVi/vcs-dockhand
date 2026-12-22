@@ -21,6 +21,9 @@ final class FakeFreshdeskCallTicketController extends CallTicketController
     /** true: Freshdesk từ chối tạo Ticket */
     public bool $failTicketCreate = false;
 
+    /** Mô tả lỗi Freshdesk trả về khi từ chối tạo Ticket */
+    public string $ticketErrorDescription = 'loi gia lap';
+
     /** @var array<int, array<string, mixed>> Ticket Freshdesk trả về khi liệt kê Ticket của người yêu cầu */
     public array $listedTickets = [];
 
@@ -59,7 +62,7 @@ final class FakeFreshdeskCallTicketController extends CallTicketController
                 ($this->beforeTicketCreate)();
             }
             if ($this->failTicketCreate) {
-                return ['code' => 500, 'data' => ['description' => 'loi gia lap']];
+                return ['code' => 500, 'data' => ['description' => $this->ticketErrorDescription]];
             }
 
             return ['code' => 201, 'data' => CustomerTicketsTest::ticket($this->nextTicketId++, 4242, 2)];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Http\Controllers\Managers\CallTicketController;
+use App\Services\PhoneMask;
 use App\Services\RecordingNoteRetry;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
@@ -71,7 +72,7 @@ final class RetryRecordingNotes extends Command
                 (int) ($row->tenant_id ?? 0)
             );
         } catch (Throwable $e) {
-            return $this->failure($row, 'Lỗi hệ thống: '.$e->getMessage(), $now);
+            return $this->failure($row, 'Lỗi hệ thống: '.PhoneMask::scrub($e->getMessage()), $now);
         }
 
         if ($result['note_id'] !== null) {

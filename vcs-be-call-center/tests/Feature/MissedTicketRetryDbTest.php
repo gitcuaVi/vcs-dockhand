@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\CreatesMitekTables;
+use Tests\Support\FakesDatabaseLocks;
 use Tests\TestCase;
 
 /**
@@ -23,6 +24,7 @@ use Tests\TestCase;
 final class MissedTicketRetryDbTest extends TestCase
 {
     use CreatesMitekTables;
+    use FakesDatabaseLocks;
     use RefreshDatabase;
 
     private const CALL_ID = '9999000050.1';
@@ -48,6 +50,7 @@ final class MissedTicketRetryDbTest extends TestCase
         config(['logging.channels.'.MissedTicketRetryTracker::LOG_CHANNEL => ['driver' => 'single', 'path' => $this->alertLog, 'level' => 'info']]);
 
         $this->createMitekTables();
+        $this->registerDatabaseLocks();
         $this->seedTenantAndAgent('cti_admin');
         Schema::create('group_hotline', function (Blueprint $t): void {
             $t->increments('id');

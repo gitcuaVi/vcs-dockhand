@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Http\Controllers\Managers\CallTicketController;
+use App\Http\Middleware\CtiAuth;
 use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\RecordingNoteRetry;
 use Illuminate\Database\Schema\Blueprint;
@@ -35,23 +36,8 @@ final class RecordingNoteRetryTest extends TestCase
         parent::setUp();
         $this->setUpMissedCallFixture();
         $this->addRetryColumns();
-        $this->registerSqliteLocks();
         $this->controller->noteReplies = [];
         $this->app->instance(CallTicketController::class, $this->controller);
-    }
-
-    /** Luồng tạo Ticket khóa theo cuộc gọi bằng GET_LOCK của MariaDB; SQLite của test không có hàm này */
-    private function registerSqliteLocks(): void
-    {
-        $pdo = DB::connection()->getPdo();
-        $grant = static fn (): int => 1;
-        if ($pdo instanceof \Pdo\Sqlite) {
-            $pdo->createFunction('GET_LOCK', $grant, 2);
-            $pdo->createFunction('RELEASE_LOCK', $grant, 1);
-        } elseif (method_exists($pdo, 'sqliteCreateFunction')) {
-            $pdo->sqliteCreateFunction('GET_LOCK', $grant, 2);
-            $pdo->sqliteCreateFunction('RELEASE_LOCK', $grant, 1);
-        }
     }
 
     private function addRetryColumns(): void
@@ -63,6 +49,12 @@ final class RecordingNoteRetryTest extends TestCase
             $t->text('recording_note_payload')->nullable();
             $t->string('recording_note_error', 255)->nullable();
         });
+    }
+
+    /** Thao tác của Agent đi qua middleware nên có token; lệnh thử lại chạy nền thì không */
+    private function actAsAgentOfTenantOne(): void
+    {
+        $this->app['request']->attributes->set(CtiAuth::CLAIMS_ATTRIBUTE, ['gid' => 1]);
     }
 
     /** Dòng đã được luồng gán Ticket đánh dấu chờ thử lại */
@@ -144,6 +136,7 @@ final class RecordingNoteRetryTest extends TestCase
     #[Test]
     public function create_ticket_and_assign_marks_pending_when_freshdesk_rejects_the_note(): void
     {
+        $this->actAsAgentOfTenantOne();
         $this->controller->noteReplies = [['code' => 500, 'data' => ['description' => 'loi gia lap']]];
 
         $response = $this->controller->createTicketAndAssign(Request::create('/', 'POST', [
@@ -162,6 +155,7 @@ final class RecordingNoteRetryTest extends TestCase
     #[Test]
     public function create_ticket_and_assign_leaves_no_state_when_the_note_is_created(): void
     {
+        $this->actAsAgentOfTenantOne();
         $this->controller->createTicketAndAssign(Request::create('/', 'POST', [
             'call_uniqueid' => self::CALL, 'customer_phone' => self::PHONE, 'subject' => 'Thu nghiem', 'groupId' => 1,
         ]));
@@ -186,6 +180,36 @@ final class RecordingNoteRetryTest extends TestCase
         $this->assertNull($row->recording_note_payload);
         $this->assertCount(1, $this->noteRequests());
         $this->assertStringContainsString('Khach hoi gia goi cuoc', (string) json_decode((string) $this->noteRequests()[0]['data'], true)['body']);
+    }
+
+    #[Test]
+    public function retry_without_a_token_uses_the_freshdesk_and_the_agent_name_of_the_rows_tenant(): void
+    {
+        Schema::create('agent_status_logs', function (Blueprint $t): void {
+            $t->id();
+            $t->unsignedBigInteger('tenant_id');
+            foreach (['fd_user_id', 'agent_name', 'extension', 'hotdesk_session_key', 'status'] as $c) {
+                $t->string($c)->nullable();
+            }
+            $t->dateTime('started_at')->nullable();
+            $t->dateTime('ended_at')->nullable();
+        });
+        // Hai tenant dùng cùng số máy 2000 ở cùng thời điểm: Note phải ghi tên Agent của tenant sở hữu cuộc gọi
+        foreach ([1 => 'Agent Tenant Mot', 2 => 'Agent Tenant Hai'] as $tenantId => $name) {
+            DB::table('agent_status_logs')->insert([
+                'tenant_id' => $tenantId, 'fd_user_id' => '700'.$tenantId, 'agent_name' => $name, 'extension' => '2000', 'hotdesk_session_key' => 's'.$tenantId,
+                'status' => 'AVAILABLE', 'started_at' => date('Y-m-d H:i:s', time() - 3600), 'ended_at' => null,
+            ]);
+        }
+        $this->pendingRow(['tenant_id' => 2]);
+
+        $this->runRetry();
+
+        $this->assertCount(1, $this->noteRequests());
+        $this->assertStringStartsWith('https://two.freshdesk.com/', $this->noteRequests()[0]['url']);
+        $body = (string) json_decode((string) $this->noteRequests()[0]['data'], true)['body'];
+        $this->assertStringContainsString('Agent Tenant Hai', $body);
+        $this->assertStringNotContainsString('Agent Tenant Mot', $body);
     }
 
     #[Test]

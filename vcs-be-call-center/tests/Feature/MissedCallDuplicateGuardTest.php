@@ -97,7 +97,7 @@ final class MissedCallDuplicateGuardTest extends TestCase
         $inner = null;
         $this->controller->beforeTicketCreate = function () use (&$inner): void {
             $this->controller->beforeTicketCreate = null;
-            $inner = $this->missed('9999000031.1', null, '0907654321');
+            $inner = $this->missed('9999000031.1', phone: '0907654321');
         };
 
         $this->missed(self::CALL);
@@ -112,7 +112,7 @@ final class MissedCallDuplicateGuardTest extends TestCase
         $inner = null;
         $this->controller->beforeTicketCreate = function () use (&$inner): void {
             $this->controller->beforeTicketCreate = null;
-            $inner = $this->missed(self::CALL, $this->tenantTwoRequest());
+            $inner = $this->missed(self::CALL, tenantId: 2);
         };
 
         $this->missed(self::CALL);

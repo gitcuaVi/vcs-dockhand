@@ -14,7 +14,7 @@ use Tests\TestCase;
  * Finding N4: cách ly tenant trong processMissedCallLogic. Cuộc nhỡ của tenant 2 không được gộp vào Ticket của tenant 1,
  * không bị blacklist của tenant 1 chặn, không bị tính là "đã liên hệ" bởi cuộc gọi của tenant 1, và liên kết ghi đúng tenant.
  *
- * Tenant được xác định bằng yêu cầu có secret và groupId (đường API) hoặc tham số tenant tường minh (lệnh chạy nền).
+ * Tenant luôn truyền tường minh: API lấy từ token, lệnh chạy nền lấy theo hàng đợi / hotline (MissedCallTenantResolver).
  */
 final class MissedCallTenantIsolationTest extends TestCase
 {
@@ -32,7 +32,7 @@ final class MissedCallTenantIsolationTest extends TestCase
      */
     private function missedForTenantTwoByParameter(string $callId = '9999000050.1'): array
     {
-        return $this->controller->processMissedCallLogic($callId, self::PHONE, '30000', 'NO ANSWER', self::CALL_TIME, null, 2);
+        return $this->controller->processMissedCallLogic(2, $callId, self::PHONE, '30000', 'NO ANSWER', self::CALL_TIME);
     }
 
     #[Test]
@@ -40,7 +40,7 @@ final class MissedCallTenantIsolationTest extends TestCase
     {
         $this->previousMissedTicket(1, 'prev.t1', '555');
 
-        $result = $this->missed('9999000040.1', $this->tenantTwoRequest());
+        $result = $this->missed('9999000040.1', tenantId: 2);
 
         $this->assertSame([], $this->controller->requests('PUT', '#/tickets/555$#'), 'Không được gộp vào Ticket của tenant 1');
         $this->assertSame(9001, (int) $result['ticket_id']);
@@ -50,7 +50,7 @@ final class MissedCallTenantIsolationTest extends TestCase
     #[Test]
     public function association_of_tenant_two_call_belongs_to_tenant_two(): void
     {
-        $this->missed('9999000041.1', $this->tenantTwoRequest());
+        $this->missed('9999000041.1', tenantId: 2);
 
         $this->assertSame(2, (int) DB::table('call_ticket_associations')->where('call_uniqueid', '9999000041.1')->value('tenant_id'));
     }
@@ -60,7 +60,7 @@ final class MissedCallTenantIsolationTest extends TestCase
     {
         DB::table('customer_blacklist')->insert(['groupId' => 1, 'phone' => self::PHONE, 'calltype' => 'in', 'is_blacklist' => 1]);
 
-        $result = $this->missed('9999000042.1', $this->tenantTwoRequest());
+        $result = $this->missed('9999000042.1', tenantId: 2);
 
         $this->assertArrayNotHasKey('is_blacklisted', $result);
         $this->assertNotEmpty($this->lastTicketPayload('two.freshdesk.com'));
@@ -72,13 +72,13 @@ final class MissedCallTenantIsolationTest extends TestCase
         $this->previousMissedTicket(2, 'prev.t2', '777');
         $this->answeredCdr('9999000043.1', '2026-12-01 12:10:00', 'PJSIP/2000-0001'); // máy 2000 thuộc tenant 1
 
-        $result = $this->missed('9999000044.1', $this->tenantTwoRequest());
+        $result = $this->missed('9999000044.1', tenantId: 2);
 
         $this->assertTrue($result['throttled'] ?? false, 'Cuộc gọi của tenant 1 không được tính là đã liên hệ khách của tenant 2');
         $this->assertCount(1, $this->controller->requests('PUT', '#/tickets/777$#'));
     }
 
-    // ---------- Lệnh chạy nền: tenant truyền tường minh (không có yêu cầu HTTP) ----------
+    // ---------- Cuộc nhỡ vào hàng đợi của tenant 2 ----------
 
     #[Test]
     public function explicit_tenant_uses_that_tenants_freshdesk_and_records_its_tenant_id(): void

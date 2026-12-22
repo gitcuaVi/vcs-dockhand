@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Support;
 
 use Illuminate\Database\Schema\Blueprint;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -17,6 +16,7 @@ use Illuminate\Support\Facades\Schema;
 trait BuildsMissedCallFixture
 {
     use CreatesMitekTables;
+    use FakesDatabaseLocks;
 
     protected const PHONE = '0901234567';
 
@@ -28,6 +28,7 @@ trait BuildsMissedCallFixture
     {
         Cache::flush();
         $this->createMitekTables();
+        $this->registerDatabaseLocks();
         Schema::table('groups', function (Blueprint $t): void {
             $t->text('config')->nullable();
         });
@@ -47,6 +48,13 @@ trait BuildsMissedCallFixture
             $t->integer('duration_seconds')->default(0);
             $t->boolean('is_missed_call')->default(false);
             $t->timestamps();
+        });
+        Schema::create('group_hotline', function (Blueprint $t): void {
+            $t->increments('id');
+            $t->unsignedInteger('groupId');
+            foreach (['status', 'extensions', 'queues', 'hotline_number', 'fixed_number'] as $c) {
+                $t->text($c)->nullable();
+            }
         });
         Schema::create('customer_blacklist', function (Blueprint $t): void {
             $t->increments('id');
@@ -80,15 +88,9 @@ trait BuildsMissedCallFixture
     /**
      * @return array<string, mixed>
      */
-    protected function missed(string $callId = '9999000030.1', ?Request $request = null, string $phone = self::PHONE): array
+    protected function missed(string $callId = '9999000030.1', int $tenantId = 1, string $phone = self::PHONE): array
     {
-        return $this->controller->processMissedCallLogic($callId, $phone, '20000', 'NO ANSWER', self::CALL_TIME, $request);
-    }
-
-    /** Yêu cầu của tenant 2 (xác thực bằng secret như đường HTTP có groupId) */
-    protected function tenantTwoRequest(): Request
-    {
-        return Request::create('/api/v1/calls/handle-missed-call', 'POST', ['groupId' => 2], [], [], ['HTTP_X_SECRET' => 'tenant-secret-2']);
+        return $this->controller->processMissedCallLogic($tenantId, $callId, $phone, '20000', 'NO ANSWER', self::CALL_TIME);
     }
 
     protected function previousMissedTicket(int $tenantId, string $callId, string $ticketId, string $createdAt = '2026-12-01 12:00:00'): void

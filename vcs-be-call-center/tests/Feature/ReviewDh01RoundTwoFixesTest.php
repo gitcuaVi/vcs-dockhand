@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\CreatesMitekTables;
+use Tests\Support\FakesDatabaseLocks;
 use Tests\TestCase;
 
 /**
@@ -26,6 +27,7 @@ use Tests\TestCase;
 final class ReviewDh01RoundTwoFixesTest extends TestCase
 {
     use CreatesMitekTables;
+    use FakesDatabaseLocks;
     use RefreshDatabase;
 
     private const DOMAIN = 'demo.freshdesk.com';
@@ -37,6 +39,7 @@ final class ReviewDh01RoundTwoFixesTest extends TestCase
     {
         parent::setUp();
         $this->createMitekTables();
+        $this->registerDatabaseLocks();
         Schema::table('groups', function (Blueprint $t): void {
             $t->text('config')->nullable();
             $t->text('did')->nullable();
@@ -573,14 +576,14 @@ final class ReviewDh01RoundTwoFixesTest extends TestCase
     }
 
     #[Test]
-    public function n4_authenticate_tenant_still_falls_back_to_first_tenant_without_claims(): void
+    public function n4_authenticate_tenant_does_not_fall_back_to_first_tenant_without_claims(): void
     {
         $request = Request::create('/api/v1/x', 'POST', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer token-bat-ky']);
         $controller = app(CallTicketController::class);
 
         $group = (new \ReflectionMethod($controller, 'authenticateTenant'))->invoke($controller, $request);
 
-        $this->assertSame(1, (int) $group->id);
+        $this->assertNull($group);
     }
 
     // ---------- A3 / N13: số hotline, số cố định, DID của tenant ----------

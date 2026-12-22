@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use App\Http\Controllers\Managers\CallTicketController;
+use App\Http\Middleware\CtiAuth;
 use App\Services\CtiAuth\CtiAuthConfig;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -41,9 +42,10 @@ final class FreshdeskCredentialsSourceTest extends TestCase
      */
     private function credentialsFor(array $body): array
     {
+        $this->app['request']->attributes->set(CtiAuth::CLAIMS_ATTRIBUTE, ['gid' => 1]);
         $method = new \ReflectionMethod(CallTicketController::class, 'getFreshdeskCredentials');
 
-        return $method->invoke(new CallTicketController, Request::create('/x', 'POST', array_merge(['secret' => 'tenant-secret-1'], $body)));
+        return $method->invoke(new CallTicketController, Request::create('/x', 'POST', $body));
     }
 
     #[Test]

@@ -11,8 +11,8 @@ use App\Services\MitekNative\SharedTables;
  * Tenant của request hiện tại, dùng để khoá dữ liệu theo tenant (finding A4, A5 review DH01).
  * - fromToken(): tenant trong access token CTI (claims gid); null khi không có token
  *   (lệnh chạy nền, hoặc tắt xác thực để rollback ngoài production) -> không lọc, giữ hành vi cũ.
- * - forWrite(): tenant gán cho bản ghi mới; không có token thì lấy tenant đầu tiên trong bảng groups,
- *   giống cách lệnh chạy nền đang chọn tenant (processMissedCallLogic).
+ * - forWrite(): tenant gán cho bản ghi mới; không có token thì lấy tenant đầu tiên trong bảng groups.
+ *   Cron cuộc nhỡ không dùng cách này: luôn ghi tenant tường minh (MissedCallTenantResolver, finding N4).
  */
 final class CurrentTenant
 {
