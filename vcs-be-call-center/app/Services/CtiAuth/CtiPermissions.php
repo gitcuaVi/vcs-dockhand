@@ -12,6 +12,8 @@ final class CtiPermissions
 {
     public const ROLE_AGENT = 'cti_agent';
 
+    public const ROLE_ADMIN = 'cti_admin';
+
     public const DEFAULTS = [
         'cti_admin' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings', 'tab.settings_view', 'monitoring.view', 'reports.view', 'admin.manage_users', 'blacklist.manage'],
         'cti_supervisor' => ['app.cti_softphone', 'app.ticket_top_nav', 'tab.monitoring', 'tab.history', 'tab.reports', 'tab.settings_view', 'monitoring.view', 'reports.view', 'blacklist.manage'],

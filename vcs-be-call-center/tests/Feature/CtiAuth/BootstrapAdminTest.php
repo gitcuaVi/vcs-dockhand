@@ -17,7 +17,7 @@ use Tests\Support\CreatesMitekTables;
 use Tests\TestCase;
 
 /**
- * Admin mặc định theo CTI_BOOTSTRAP_ADMIN_EMAILS: môi trường mới vào được màn quản trị mà không sửa DB.
+ * Admin mặc định theo CTI_BOOTSTRAP_ADMIN_EMAILS: chỉ gán quyền cho Agent đã có trong tenant của key, không tạo Agent (finding N3).
  */
 final class BootstrapAdminTest extends TestCase
 {
@@ -71,27 +71,43 @@ final class BootstrapAdminTest extends TestCase
     }
 
     #[Test]
-    public function new_environment_creates_hotdesk_agent_for_bootstrap_email_when_single_tenant(): void
+    public function login_never_creates_an_agent_from_the_user_id_sent_by_the_client(): void
     {
+        // Kể cả khi hệ thống chỉ có 1 tenant và bật công tắc khẩn: fd_userId do client khai nên không được dùng để tạo Agent (N3)
         DB::table('groups')->where('id', 2)->delete();
+        config(['cti_auth.bootstrap_always' => true]);
 
-        $response = $this->login(self::ADMIN_EMAIL, '5555')->assertOk()
-            ->assertJsonPath('success.user.type', 'hotdesk')
-            ->assertJsonPath('success.user.extension', null);
-
-        $this->assertSame('cti_admin', $this->roleInToken($response));
-        $agent = DB::table('freshdesk_config')->where('fd_userId', '5555')->first();
-        $this->assertSame(1, (int) $agent->groupId);
-        $this->assertSame(['active', 'hotdesk', 'webrtc', 'vcsadmin'], [$agent->status, $agent->type, $agent->device, $agent->fd_name]);
-    }
-
-    #[Test]
-    public function bootstrap_email_is_not_created_when_tenant_is_ambiguous(): void
-    {
         $this->login(self::ADMIN_EMAIL, '5555')->assertStatus(406)
             ->assertJsonPath('error.errors.info', 'Tài khoản chưa được cấu hình');
 
         $this->assertDatabaseMissing('freshdesk_config', ['fd_userId' => '5555']);
+        $this->assertDatabaseMissing('cti_user_roles', ['fd_user_id' => '5555']);
+    }
+
+    #[Test]
+    public function env_key_does_not_promote_an_agent_of_another_tenant(): void
+    {
+        // Key .env thuộc tenant 1; Agent mang email mặc định nằm ở tenant 2
+        $this->insertAgent('5555', self::ADMIN_EMAIL, 2);
+
+        $this->login(self::ADMIN_EMAIL, '5555')->assertStatus(406);
+
+        $this->assertDatabaseMissing('cti_user_roles', ['fd_user_id' => '5555']);
+    }
+
+    #[Test]
+    public function env_key_promotes_only_the_agent_row_of_its_configured_tenant(): void
+    {
+        // Cùng tài khoản có ở 2 tenant, key .env trỏ tenant 2: chỉ tenant 2 được gán Admin
+        config(['cti_auth.app_key_tenant' => 2]);
+        $this->insertAgent('5555', self::ADMIN_EMAIL, 1);
+        $this->insertAgent('5555', self::ADMIN_EMAIL, 2);
+        DB::table('group_hotline')->insert(['groupId' => 2, 'extensions' => '', 'queues' => '', 'queue_config' => '{}']);
+
+        $response = $this->login(self::ADMIN_EMAIL, '5555')->assertOk();
+
+        $this->assertSame('cti_admin', $this->roleInToken($response));
+        $this->assertSame([2], DB::table('cti_user_roles')->where('fd_user_id', '5555')->pluck('tenant_id')->map(static fn ($id): int => (int) $id)->all());
     }
 
     #[Test]
@@ -128,6 +144,14 @@ final class BootstrapAdminTest extends TestCase
 
         $this->login(self::ADMIN_EMAIL, '5555')->assertStatus(406);
         $this->assertDatabaseMissing('freshdesk_config', ['fd_userId' => '5555']);
+    }
+
+    private function insertAgent(string $userId, string $email, int $tenantId): void
+    {
+        DB::table('freshdesk_config')->insert([
+            'fd_userId' => $userId, 'fd_email' => $email, 'fd_name' => 'VCS', 'groupId' => $tenantId,
+            'status' => 'active', 'type' => 'hotdesk', 'device' => 'webrtc',
+        ]);
     }
 
     private function login(string $email, string $userId): TestResponse

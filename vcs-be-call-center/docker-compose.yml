@@ -105,7 +105,7 @@ services:
       # Finding N2: URL webhook micti phải là https và không trỏ vào địa chỉ nội bộ; CTI_WEBHOOK_HOSTS = host tin cậy được miễn; STRICT=false = rào chặn khẩn
       CTI_WEBHOOK_HOSTS: ${CTI_WEBHOOK_HOSTS:-}
       CTI_WEBHOOK_STRICT: ${CTI_WEBHOOK_STRICT:-true}
-      # Finding A1/N3: BOOTSTRAP_ALWAYS=true (rào chặn khẩn) = Admin mặc định được gán lại mỗi lần đăng nhập như trước (mặc định: chỉ khi tenant chưa có Admin)
+      # Finding A1/N3: BOOTSTRAP_ALWAYS=true (rào chặn khẩn) = Admin mặc định được gán lại mỗi lần đăng nhập (mặc định: chỉ khi tenant chưa có Admin); không tạo Agent
       CTI_BOOTSTRAP_ALWAYS: ${CTI_BOOTSTRAP_ALWAYS:-false}
       # Finding N5: GUARD=false (quay lui) = cuộc nhỡ không khóa theo cuộc gọi, thử lại không tìm Ticket đã tạo (mặc định: bật)
       CTI_MISSED_CALL_GUARD: ${CTI_MISSED_CALL_GUARD:-true}

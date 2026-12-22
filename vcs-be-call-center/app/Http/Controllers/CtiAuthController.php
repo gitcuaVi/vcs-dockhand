@@ -61,8 +61,8 @@ final class CtiAuthController extends Controller
 
         // App key quyết định tenant được đăng nhập (finding A1): chỉ tìm tài khoản trong tenant đó
         $resolved = (int) $request->attributes->get(CtiAppKey::TENANT_ATTRIBUTE, TenantAppKeys::ENV_KEY);
-        BootstrapAdmin::ensure($email, $userId, $resolved === TenantAppKeys::ENV_KEY ? null : $resolved);
         $tenantId = TenantAppKeys::tenantOf($resolved);
+        BootstrapAdmin::ensure($email, $userId, $tenantId);
 
         $loginData = $this->agentLoginData($email, $userId, $tenantId);
         if ($loginData instanceof Response) {

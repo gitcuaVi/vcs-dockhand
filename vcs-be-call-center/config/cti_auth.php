@@ -55,17 +55,17 @@ return [
     // true (rào chặn khẩn) = trả toàn bộ danh mục tổng đài như trước.
     'pbx_catalog_all' => filter_var(env('CTI_PBX_CATALOG_ALL', false), FILTER_VALIDATE_BOOLEAN),
 
-    // Finding A1/N3 (review DH01 vòng 2): bootstrap_always = false (mặc định) -> Admin mặc định chỉ được gán / tạo Agent khi tenant CHƯA có
-    // Admin nào (tự tắt khi đã có); true (rào chặn khẩn, CTI_BOOTSTRAP_ALWAYS) = gán lại mỗi lần đăng nhập như trước.
+    // Finding A1/N3 (review DH01): bootstrap_always = false (mặc định) -> Admin mặc định chỉ được gán khi tenant CHƯA có Admin nào
+    // (tự tắt khi đã có); true (rào chặn khẩn, CTI_BOOTSTRAP_ALWAYS) = gán lại mỗi lần đăng nhập. Cả hai đều không tạo Agent.
     'bootstrap_always' => filter_var(env('CTI_BOOTSTRAP_ALWAYS', false), FILTER_VALIDATE_BOOLEAN),
 
-    // Email Freshdesk luôn là Admin CTI (khởi tạo môi trường mới, cứu khi mất hết Admin), phân tách bằng dấu phẩy
+    // Email Freshdesk được gán Admin CTI khi đăng nhập nếu đã có trong danh sách Agent của tenant, phân tách bằng dấu phẩy.
+    // Môi trường trống: dùng lệnh cti:create-admin. Xoá giá trị này sau khi đã có Admin
     'bootstrap_admin_emails' => array_values(array_filter(array_map(
         static fn (string $email): string => mb_strtolower(trim($email)),
         explode(',', (string) env('CTI_BOOTSTRAP_ADMIN_EMAILS', ''))
     ))),
 
-    // Tên tenant tự tạo khi Admin mặc định đăng nhập lần đầu mà hệ thống chưa có tenant (tài liệu 39 mục 3.2).
-    // Để trống thì không tự tạo tenant
+    // Tên tenant lệnh cti:create-admin tạo khi hệ thống chưa có tenant (tài liệu 39 mục 3.2)
     'bootstrap_tenant_name' => trim((string) env('CTI_TENANT_NAME', '')),
 ];
