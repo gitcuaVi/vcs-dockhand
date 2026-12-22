@@ -158,7 +158,9 @@ final class SecureRecordingLinks extends Command
         }
         try {
             if (! $storage->isLocal()) {
-                $storage->disk()->move($oldName, $newName);
+                // Giữ nguyên thư mục trong kho: link thẳng của kho đã lưu chỉ được thay phần tên file
+                $oldKey = $storage->locate($oldName) ?? $storage->key($oldName);
+                $storage->disk()->move($oldKey, substr($oldKey, 0, -strlen($oldName)).$newName);
             }
             if (is_file($dir.DIRECTORY_SEPARATOR.$oldName) && ! rename($dir.DIRECTORY_SEPARATOR.$oldName, $dir.DIRECTORY_SEPARATOR.$newName)) {
                 $this->error("  Không đổi tên được {$oldName}");

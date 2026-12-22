@@ -30,13 +30,17 @@ class RecordingConverter
     }
 
     /**
-     * Lấy URL công khai truy cập file OGG bền vững
+     * Lấy URL công khai truy cập file OGG bền vững: link thẳng của kho nếu được bật và kho đã có file, không thì link của app
      *
      * @param  string  $oggFilename
      * @return string
      */
     public function getPublicUrl($oggFilename)
     {
+        $storageUrl = app(RecordingStorage::class)->publicUrl($oggFilename);
+        if ($storageUrl !== null) {
+            return $storageUrl;
+        }
         $baseUrl = rtrim(config('app.url', 'https://callcenter-api.t-plus.vn'), '/');
 
         return $baseUrl.'/uploads/recordings/'.ltrim($oggFilename, '/');

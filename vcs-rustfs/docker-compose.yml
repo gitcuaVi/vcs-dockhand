@@ -5,7 +5,8 @@
 # Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
 #
 # Luồng: cti-backend đổi WAV -> OGG rồi đẩy lên RustFS qua RECORDING_S3_ENDPOINT (domain công khai của cổng API).
-# Link nghe lại vẫn là https://<APP_URL>/uploads/recordings/<tên>.ogg, backend chuyển hướng sang link tạm của RustFS.
+# Link nghe lại: RUSTFS_PUBLIC_READ=true + RECORDING_S3_PUBLIC_LINK=true (cti-backend) thì lưu link thẳng của RustFS;
+# không thì là https://<APP_URL>/uploads/recordings/<tên>.ogg, backend chuyển hướng sang link tạm của RustFS.
 # Cổng API (9000) cho Cloudflare Tunnel trỏ tới (http://<RUSTFS_BIND_IP>:9000). Cổng console (9001) KHÔNG đưa lên tunnel.
 
 name: vcs-rustfs
@@ -49,6 +50,46 @@ services:
       - "${RUSTFS_BIND_IP}:${RUSTFS_CONSOLE_PORT:-9001}:9001"
     volumes:
       - rustfs-data:/data
+
+  # Mỗi lần deploy: tạo bucket (nếu chưa có), đặt quyền đọc công khai và thời hạn giữ file theo biến môi trường, rồi thoát.
+  # Không phải gõ lệnh tay khi dựng môi trường mới. Quyền công khai chỉ cho đọc từng file khi biết link, không cho liệt kê / ghi / xóa.
+  rustfs-init:
+    image: rustfs/rc:${RUSTFS_RC_TAG:-v0.1.8}
+    container_name: vcs-rustfs-init${RUSTFS_NAME_SUFFIX:-}
+    restart: "no"
+    depends_on:
+      rustfs:
+        condition: service_started
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
+      BUCKET: ${RUSTFS_BUCKET:-vcs-callcenter}
+      PREFIX: ${RUSTFS_PREFIX:-recordings}
+      PUBLIC_READ: ${RUSTFS_PUBLIC_READ:-false}
+      RETENTION_DAYS: ${RUSTFS_RETENTION_DAYS:-0}
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        export HOME=/tmp
+        case "$$RETENTION_DAYS" in ''|*[!0-9]*) echo "RUSTFS_RETENTION_DAYS phải là số ngày"; exit 1;; esac
+        n=0
+        until rc alias set s3 http://rustfs:9000 "$$RUSTFS_ACCESS_KEY" "$$RUSTFS_SECRET_KEY" -q && rc ls s3 >/dev/null 2>&1; do
+          n=$$((n + 1)); [ "$$n" -lt 30 ] || { echo "Không kết nối được RustFS"; exit 1; }; sleep 2
+        done
+        rc ls "s3/$$BUCKET" >/dev/null 2>&1 || rc mb "s3/$$BUCKET"
+        if [ "$$PUBLIC_READ" = "true" ]; then
+          printf '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":["*"]},"Action":["s3:GetObject"],"Resource":["arn:aws:s3:::%s/%s/*"]}]}' "$$BUCKET" "$$PREFIX" > /tmp/policy.json
+          rc anonymous set-json /tmp/policy.json "s3/$$BUCKET"
+        else
+          rc anonymous set private "s3/$$BUCKET"
+        fi
+        if [ "$$RETENTION_DAYS" -gt 0 ]; then
+          printf '{"rules":[{"id":"recordings-expiry","status":"Enabled","prefix":"%s/","expiration":{"days":%s}}]}' "$$PREFIX" "$$RETENTION_DAYS" > /tmp/lifecycle.json
+          rc ilm rule import "s3/$$BUCKET" /tmp/lifecycle.json
+        else
+          rc ilm rule remove "s3/$$BUCKET" --all
+        fi
+        echo "Xong: bucket=$$BUCKET doc_cong_khai=$$PUBLIC_READ giu_file=$$RETENTION_DAYS ngay (0 = giu mai)"
 
 volumes:
   rustfs-data:

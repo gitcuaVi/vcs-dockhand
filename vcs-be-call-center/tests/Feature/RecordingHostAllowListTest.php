@@ -124,6 +124,16 @@ final class RecordingHostAllowListTest extends TestCase
     }
 
     #[Test]
+    public function recording_storage_host_is_allowed_only_when_its_public_link_is_enabled(): void
+    {
+        config(['filesystems.disks.recordings.driver' => 's3', 'filesystems.disks.recordings.endpoint' => self::INTERNAL_URL]);
+        $this->download(self::INTERNAL_URL.'/vcs-callcenter/recordings/x.ogg')->assertStatus(403);
+
+        config(['filesystems.disks.recordings.public_link' => true]);
+        $this->download(self::INTERNAL_URL.'/vcs-callcenter/recordings/x.ogg')->assertStatus(404);
+    }
+
+    #[Test]
     public function kill_switch_restores_the_old_tenant_host_behaviour(): void
     {
         config(['cti_auth.recording_tenant_host' => true]);

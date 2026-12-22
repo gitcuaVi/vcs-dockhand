@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Services\RecordingConverter;
 use App\Services\RecordingStorage;
+use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -12,6 +15,8 @@ use Tests\TestCase;
 final class RecordingStorageTest extends TestCase
 {
     private string $dir;
+
+    private ?string $publicDir = null;
 
     protected function setUp(): void
     {
@@ -24,6 +29,9 @@ final class RecordingStorageTest extends TestCase
     {
         array_map('unlink', glob($this->dir.'/*') ?: []);
         rmdir($this->dir);
+        if ($this->publicDir !== null) {
+            File::deleteDirectory($this->publicDir);
+        }
         parent::tearDown();
     }
 
@@ -76,5 +84,164 @@ final class RecordingStorageTest extends TestCase
 
         $this->get('/uploads/recordings/recording-7.ogg')->assertRedirect();
         $this->get('/uploads/recordings/recording-8.ogg')->assertNotFound();
+    }
+
+    #[Test]
+    public function key_is_grouped_by_call_date_in_vietnam_time(): void
+    {
+        $storage = app(RecordingStorage::class);
+
+        $this->assertSame('2026/12/11/recording-1796996656_9-ab12.ogg', $storage->key('recording-1796996656_9-ab12.ogg'));
+        // 17:30 UTC ngày 11 = 00:30 ngày 12 giờ Việt Nam
+        $this->assertSame('2026/12/12/recording-1797009856_1-ab12.ogg', $storage->key('recording-1797009856_1-ab12.ogg'));
+    }
+
+    #[Test]
+    public function key_stays_at_root_when_call_id_has_no_timestamp(): void
+    {
+        $this->assertSame('recording-call_abc.ogg', app(RecordingStorage::class)->key('recording-call_abc.ogg'));
+    }
+
+    #[Test]
+    public function file_is_published_into_date_folder_then_pulled_and_played_back(): void
+    {
+        $this->useRemoteDisk();
+        $storage = app(RecordingStorage::class);
+        $name = 'recording-1796996656_9-ab12.ogg';
+        file_put_contents($this->dir.'/'.$name, 'OggS-moi');
+
+        $storage->publish($this->dir.'/'.$name, $name);
+
+        Storage::disk(RecordingStorage::DISK)->assertExists('2026/12/11/'.$name);
+        Storage::disk(RecordingStorage::DISK)->assertMissing($name);
+        $location = (string) $this->get('/uploads/recordings/'.$name)->assertRedirect()->headers->get('Location');
+        $this->assertStringContainsString('2026/12/11/'.$name, $location);
+        unlink($this->dir.'/'.$name);
+        $this->assertTrue($storage->pullIfMissing($name, $this->dir.'/'.$name));
+        $this->assertSame('OggS-moi', file_get_contents($this->dir.'/'.$name));
+    }
+
+    #[Test]
+    public function file_published_before_date_folders_is_still_found_at_root(): void
+    {
+        $this->useRemoteDisk();
+        $storage = app(RecordingStorage::class);
+        $name = 'recording-1796996656_9-ab12.ogg';
+        Storage::disk(RecordingStorage::DISK)->put($name, 'OggS-cu');
+
+        $this->assertSame($name, $storage->locate($name));
+        $this->get('/uploads/recordings/'.$name)->assertRedirect();
+        $this->assertTrue($storage->pullIfMissing($name, $this->dir.'/'.$name));
+    }
+
+    #[Test]
+    public function saved_link_is_direct_storage_link_when_public_link_is_enabled(): void
+    {
+        $this->useRemoteDisk();
+        config(['filesystems.disks.recordings.public_link' => true]);
+        $name = 'recording-1796996656_9-ab12.ogg';
+        Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$name, 'OggS');
+
+        $url = (new RecordingConverter)->getPublicUrl($name);
+
+        $this->assertSame(Storage::disk(RecordingStorage::DISK)->url('2026/12/11/'.$name), $url);
+    }
+
+    #[Test]
+    public function saved_link_falls_back_to_app_link_when_file_is_not_in_storage_or_public_link_is_off(): void
+    {
+        $this->useRemoteDisk();
+        config(['app.url' => 'https://cti.example.test/']);
+        $name = 'recording-1796996656_9-ab12.ogg';
+        $appLink = 'https://cti.example.test/uploads/recordings/'.$name;
+
+        config(['filesystems.disks.recordings.public_link' => true]);
+        $this->assertSame($appLink, (new RecordingConverter)->getPublicUrl($name), 'Đẩy lên kho lỗi: file chỉ có ở máy chủ');
+
+        config(['filesystems.disks.recordings.public_link' => false]);
+        Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$name, 'OggS');
+        $this->assertSame($appLink, (new RecordingConverter)->getPublicUrl($name), 'Mặc định không lộ link kho');
+    }
+
+    #[Test]
+    public function s3_public_url_has_no_signature_and_contains_bucket_and_date_folder(): void
+    {
+        config(['filesystems.disks.recordings' => [
+            'driver' => 's3', 'root' => 'recordings', 'key' => 'k', 'secret' => 's', 'region' => 'us-east-1',
+            'bucket' => 'vcs-callcenter', 'endpoint' => 'https://s3.example.test', 'use_path_style_endpoint' => true, 'throw' => true,
+        ]]);
+        Storage::forgetDisk(RecordingStorage::DISK);
+
+        $url = Storage::disk(RecordingStorage::DISK)->url('2026/12/11/recording-1796996656_9-ab12.ogg');
+
+        $this->assertSame('https://s3.example.test/vcs-callcenter/recordings/2026/12/11/recording-1796996656_9-ab12.ogg', $url);
+        Storage::forgetDisk(RecordingStorage::DISK);
+    }
+
+    #[Test]
+    public function storage_host_is_known_only_when_public_link_is_enabled(): void
+    {
+        $this->useRemoteDisk();
+        config(['filesystems.disks.recordings.endpoint' => 'https://s3.example.test']);
+        $this->assertNull(app(RecordingStorage::class)->publicHost());
+
+        config(['filesystems.disks.recordings.public_link' => true]);
+        $this->assertSame('s3.example.test', app(RecordingStorage::class)->publicHost());
+    }
+
+    #[Test]
+    public function cleanup_removes_old_local_file_only_when_storage_has_the_same_file(): void
+    {
+        $this->useRemoteDisk();
+        $dir = $this->useTemporaryPublicPath();
+        $stored = 'recording-1796996656_9-ab12.ogg';
+        $missing = 'recording-1796996657_1-ab12.ogg';
+        $different = 'recording-1796996658_1-ab12.ogg';
+        $recent = 'recording-1796996659_1-ab12.ogg';
+        foreach ([$stored, $missing, $different, $recent] as $name) {
+            file_put_contents($dir.'/'.$name, 'OggS-day-du');
+        }
+        foreach ([$stored, $missing, $different] as $name) {
+            touch($dir.'/'.$name, time() - 3 * 86400);
+        }
+        Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$stored, 'OggS-day-du');
+        Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$different, 'OggS');
+
+        $this->artisan('cti:recordings-sync')->assertSuccessful();
+
+        $this->assertFileDoesNotExist($dir.'/'.$stored);
+        $this->assertFileExists($dir.'/'.$recent);
+        foreach ([$missing, $different, $recent] as $name) {
+            $this->assertSame('OggS-day-du', Storage::disk(RecordingStorage::DISK)->get('2026/12/11/'.$name), 'Lần đẩy trước lỗi thì được đẩy lại');
+        }
+        $this->assertFileDoesNotExist($dir.'/'.$missing, 'Đẩy lại thành công và đã quá hạn giữ');
+    }
+
+    #[Test]
+    public function cleanup_keeps_local_file_when_storage_fails_and_does_nothing_on_local_disk(): void
+    {
+        $dir = $this->useTemporaryPublicPath();
+        $name = 'recording-1796996656_9-ab12.ogg';
+        file_put_contents($dir.'/'.$name, 'OggS');
+        touch($dir.'/'.$name, time() - 3 * 86400);
+
+        $this->artisan('cti:recordings-sync')->assertSuccessful();
+        $this->assertFileExists($dir.'/'.$name);
+
+        config(['filesystems.disks.recordings.driver' => 'fake-remote']);
+        $disk = \Mockery::mock(Filesystem::class);
+        $disk->shouldReceive('exists')->andThrow(new \RuntimeException('Kho dừng'));
+        Storage::set(RecordingStorage::DISK, $disk);
+        $this->artisan('cti:recordings-sync')->assertFailed();
+        $this->assertFileExists($dir.'/'.$name);
+    }
+
+    private function useTemporaryPublicPath(): string
+    {
+        $this->publicDir = $this->dir.'_public';
+        mkdir($this->publicDir.'/uploads/recordings', 0777, true);
+        $this->app->usePublicPath($this->publicDir);
+
+        return $this->publicDir.'/uploads/recordings';
     }
 }

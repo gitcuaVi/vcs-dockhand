@@ -27,8 +27,9 @@ final class RecordingFileController extends Controller
         abort_if($this->storage->isLocal(), 404);
 
         try {
-            abort_unless($this->storage->disk()->exists($filename), 404);
-            $url = $this->storage->disk()->temporaryUrl($filename, now()->addMinutes(self::TEMPORARY_URL_MINUTES), [
+            $key = $this->storage->locate($filename);
+            abort_if($key === null, 404);
+            $url = $this->storage->disk()->temporaryUrl($key, now()->addMinutes(self::TEMPORARY_URL_MINUTES), [
                 'ResponseContentType' => 'audio/ogg',
             ]);
         } catch (HttpException $e) {

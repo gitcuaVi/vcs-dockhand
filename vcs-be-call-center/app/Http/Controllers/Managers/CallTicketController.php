@@ -29,6 +29,7 @@ use App\Services\Freshdesk\FreshdeskKey;
 use App\Services\HotdeskAgentResolver;
 use App\Services\PhoneMask;
 use App\Services\RecordingConverter;
+use App\Services\RecordingStorage;
 use App\Services\RecordingNoteRetry;
 use App\Services\ReportTimeWindow;
 use App\Services\SupervisorConferenceResolver;
@@ -3084,6 +3085,7 @@ class CallTicketController extends Controller
         $hosts = (array) config('cti_auth.recording_hosts', []);
         $hosts[] = parse_url((string) config('app.url'), PHP_URL_HOST);
         $hosts[] = parse_url((string) config('app.recording_url'), PHP_URL_HOST);
+        $hosts[] = app(RecordingStorage::class)->publicHost();
         if (config('cti_auth.recording_tenant_host')) {
             $tenant = $this->authenticateTenant($request);
             if ($tenant && ! empty($tenant->recording_url)) {

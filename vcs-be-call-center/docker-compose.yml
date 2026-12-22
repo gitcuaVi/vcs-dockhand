@@ -128,6 +128,10 @@ services:
       RECORDING_S3_REGION: ${RECORDING_S3_REGION:-us-east-1}
       RECORDING_S3_PATH_STYLE: ${RECORDING_S3_PATH_STYLE:-true}
       RECORDING_S3_PREFIX: ${RECORDING_S3_PREFIX:-recordings}
+      # true = Private Note lưu link thẳng của kho (stack vcs-rustfs phải đặt RUSTFS_PUBLIC_READ=true)
+      RECORDING_S3_PUBLIC_LINK: ${RECORDING_S3_PUBLIC_LINK:-false}
+      # Số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file
+      RECORDING_LOCAL_KEEP_DAYS: ${RECORDING_LOCAL_KEEP_DAYS:-1}
       # micti (tên dịch vụ trong stack)
       MICTI_HOST: micti
       MICTI_PORT: 3001

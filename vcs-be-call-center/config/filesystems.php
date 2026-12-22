@@ -74,6 +74,10 @@ return [
             'bucket' => env('RECORDING_S3_BUCKET'),
             'endpoint' => env('RECORDING_S3_ENDPOINT'),
             'use_path_style_endpoint' => filter_var(env('RECORDING_S3_PATH_STYLE', false), FILTER_VALIDATE_BOOLEAN),
+            // true: lưu link thẳng của kho vào DB / Private Note (bucket phải cho đọc công khai từng file)
+            'public_link' => filter_var(env('RECORDING_S3_PUBLIC_LINK', false), FILTER_VALIDATE_BOOLEAN),
+            // Dùng s3: số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file (lệnh cti:recordings-sync)
+            'local_keep_days' => (int) env('RECORDING_LOCAL_KEEP_DAYS', 1),
             'visibility' => 'private',
             'throw' => true,
             'report' => false,
