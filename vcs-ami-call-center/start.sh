@@ -519,8 +519,10 @@ if [ -f /etc/asterisk/manager.conf ]; then
         sed -i "/^\[general\]/a bindaddr = ${AMI_BIND_ADDR}" /etc/asterisk/manager.conf
     fi
 fi
+AMI_MGR_USER=$(awk '/^\[/{gsub(/[\[\]\r]/,""); if ($0 != "general") {print $0; exit}}' /etc/asterisk/manager.conf 2>/dev/null || true)
+[ -z "${AMI_MGR_USER}" ] && AMI_MGR_USER="admin"
 if [ "${AMI_LOCAL_HOST}" != "127.0.0.1" ]; then
-    set_managed_block "${AST_ETC}/manager_custom.conf" ami-local-permit "$(printf '[admin](+)\npermit=%s/255.255.255.255' "${AMI_LOCAL_HOST}")"
+    set_managed_block "${AST_ETC}/manager_custom.conf" ami-local-permit "$(printf '[%s](+)\npermit=%s/255.255.255.255' "${AMI_MGR_USER}" "${AMI_LOCAL_HOST}")"
 else
     set_managed_block "${AST_ETC}/manager_custom.conf" ami-local-permit ""
 fi
