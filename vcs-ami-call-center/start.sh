@@ -611,12 +611,18 @@ cat > /etc/apache2/sites-available/000-default.conf <<EOF
         Require ip ${ADMIN_ALLOWED_IPS}
     </Directory>
 
+    <Location />
+        AuthMerging And
+        Require ip ${ADMIN_ALLOWED_IPS}
+    </Location>
+
     RedirectMatch ^/$ /admin/
 
     ErrorLog \${APACHE_LOG_DIR}/error.log
     CustomLog \${APACHE_LOG_DIR}/access.log combined
 </VirtualHost>
 EOF
+a2ensite 000-default >/dev/null 2>&1 || ln -sf /etc/apache2/sites-available/000-default.conf /etc/apache2/sites-enabled/000-default.conf
 
 # VirtualHost 2: Static Call Recordings Server (RECORDING_PORT, e.g. 881)
 # Serves static audio files ONLY; PHP and script execution are strictly disabled.

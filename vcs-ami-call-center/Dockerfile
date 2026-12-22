@@ -94,7 +94,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # 1. Install runtime dependencies, MariaDB, Apache, patched PHP 8.2 and clean in a single layer
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    tar sox curl wget vim net-tools unixodbc odbcinst odbc-mariadb cron ca-certificates lsb-release \
+    tar sox curl wget vim net-tools unixodbc odbcinst odbc-mariadb cron logrotate ca-certificates lsb-release \
     sudo gnupg2 libpcap0.8 libncurses6 libssl3 libedit2 libjansson4 libxml2 libsqlite3-0 \
     libcurl4 libsrtp2-1 libspandsp2 libasound2 libical3 libradcli4 libpq5 python3 \
     mariadb-server mariadb-client openssh-client rsync \
@@ -240,6 +240,10 @@ RUN sed -i 's/^\(User\|Group\).*/\1 asterisk/' /etc/apache2/apache2.conf \
         AllowOverride All
         Require ip 127.0.0.1 ::1
     </Directory>
+    <Location />
+        AuthMerging And
+        Require ip 127.0.0.1 ::1
+    </Location>
     RedirectMatch ^/$ /admin/
     ErrorLog \${APACHE_LOG_DIR}/error.log
     CustomLog \${APACHE_LOG_DIR}/access.log combined
@@ -393,9 +397,9 @@ full => error,notice,warning
 EOF
 
 RUN mkdir -p /etc/logrotate.d && cat > "/etc/logrotate.d/asterisk" <<'EOF'
-/var/log/asterisk/full /var/log/asterisk/messages /var/log/asterisk/queue_log {
+/var/log/asterisk/full /var/log/asterisk/messages /var/log/asterisk/security /var/log/asterisk/queue_log {
     daily
-    rotate 14
+    rotate 30
     missingok
     notifempty
     compress

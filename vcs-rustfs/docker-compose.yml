@@ -1,0 +1,54 @@
+# Stack Dockhand riêng: RustFS (kho lưu ghi âm OGG, tương thích S3) cho cti-backend.
+# Tách khỏi stack CTI (vcs-be-call-center) để dựng, nâng cấp, gỡ độc lập và không ảnh hưởng UAT đang chạy.
+# Trên Dockhand đặt đường dẫn compose là vcs-rustfs/docker-compose.yml, tên stack vcs-rustfs.
+# Mọi giá trị cấu hình lấy từ biến môi trường (khai trong Dockhand hoặc file .env cạnh compose).
+# Mẫu đầy đủ: .env.example. Biến dạng ${VAR:?...} là bắt buộc, thiếu thì compose báo lỗi.
+#
+# Luồng: cti-backend đổi WAV -> OGG rồi đẩy lên RustFS qua RECORDING_S3_ENDPOINT (domain công khai của cổng API).
+# Link nghe lại vẫn là https://<APP_URL>/uploads/recordings/<tên>.ogg, backend chuyển hướng sang link tạm của RustFS.
+# Cổng API (9000) cho Cloudflare Tunnel trỏ tới (http://<RUSTFS_BIND_IP>:9000). Cổng console (9001) KHÔNG đưa lên tunnel.
+
+name: vcs-rustfs
+
+x-tz: &tz Asia/Ho_Chi_Minh
+
+services:
+  # RustFS chạy bằng user 10001:10001 nên thư mục dữ liệu phải thuộc user này; chạy một lần rồi thoát.
+  # Dùng image nginx:1.27-alpine vì đã có sẵn trên máy chủ UAT (mạng chậm, tránh phải tải thêm image).
+  rustfs-perms:
+    image: nginx:1.27-alpine
+    container_name: vcs-rustfs-perms${RUSTFS_NAME_SUFFIX:-}
+    restart: "no"
+    user: root
+    entrypoint: ["sh", "-c", "chown -R 10001:10001 /data"]
+    volumes:
+      - rustfs-data:/data
+
+  rustfs:
+    # Cố định số bản, không dùng latest. 1.1.0 vá các lỗi IAM/Console có ở <= 1.0.7 (xem advisory trên GitHub rustfs/rustfs).
+    image: rustfs/rustfs:${RUSTFS_TAG:-1.1.0}
+    container_name: vcs-rustfs${RUSTFS_NAME_SUFFIX:-}
+    restart: always
+    depends_on:
+      rustfs-perms:
+        condition: service_completed_successfully
+    environment:
+      TZ: *tz
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?đặt RUSTFS_ACCESS_KEY (tài khoản quản trị, không dùng rustfsadmin)}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?đặt RUSTFS_SECRET_KEY, tối thiểu 16 ký tự, sinh bằng lệnh openssl rand -hex 24}
+      RUSTFS_REGION: ${RUSTFS_REGION:-us-east-1}
+      RUSTFS_OBS_LOGGER_LEVEL: ${RUSTFS_LOG_LEVEL:-info}
+    ports:
+      # API S3: Cloudflare Tunnel trỏ tới đây. Chỉ bind vào IP nội bộ của máy chủ (không mở ra mọi địa chỉ).
+      - "${RUSTFS_BIND_IP:?đặt RUSTFS_BIND_IP (IP nội bộ máy chủ, ví dụ 10.10.210.61)}:${RUSTFS_API_PORT:-9000}:9000"
+      # Console quản trị: chỉ dùng trong mạng nội bộ để tạo bucket / user / quy tắc xóa. KHÔNG gán hostname Cloudflare cho cổng này.
+      - "${RUSTFS_BIND_IP}:${RUSTFS_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - rustfs-data:/data
+
+volumes:
+  rustfs-data:

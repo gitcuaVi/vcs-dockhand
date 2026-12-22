@@ -93,7 +93,7 @@ make status
   - Mitigates CVE-2024-4577 PHP-CGI argument injection patterns.
   - Strictly denies script execution (`.php`, `.phtml`, `.phar`, `.cgi`, `.sh`, `.py`, etc.) across `/var/spool/asterisk` and static asset directories.
 - **Static Recording Isolation (`001-recordings.conf`)**: `php_flag engine off`, `Options -Indexes -ExecCGI -FollowSymLinks`, `AllowOverride None`, audio-only extension allowlist (`wav`, `mp3`, `ogg`, `gsm`, `ulaw`, `alaw`), restricted by `Require ip ${RECORDING_ALLOWED_IPS}` (`AMI-2`).
-- **Least-Privilege Runtime & Logging (`AMI-5`, `AMI-6`, `AMI-9`)**: Container runs without `privileged: true` (only `NET_RAW`, `NET_ADMIN`), FreePBX module signature check remains enabled (`SIGNATURECHECK=1`), UCP stays disabled, no automatic `upgradeall`/`enableall`, `full` log excludes `debug` with 14-day `logrotate` retention, and sensitive directories (`/var/lib/mysql`, `/etc/asterisk`, `/var/log/asterisk`) use least-privilege permissions.
+- **Least-Privilege Runtime & Logging (`AMI-5`, `AMI-6`, `AMI-9`)**: Container runs without `privileged: true` (only `NET_RAW`, `NET_ADMIN`), FreePBX module signature check remains enabled (`SIGNATURECHECK=1`), UCP stays disabled, no automatic `upgradeall`/`enableall`, `full` log excludes `debug` with 30-day `logrotate` retention, and sensitive directories (`/var/lib/mysql`, `/etc/asterisk`, `/var/log/asterisk`) use least-privilege permissions.
 
 ## 7. Security Deployment Checklist (HDCĐ / MOP)
 
