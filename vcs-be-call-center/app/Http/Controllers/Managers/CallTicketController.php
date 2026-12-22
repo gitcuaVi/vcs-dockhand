@@ -63,6 +63,9 @@ class CallTicketController extends Controller
     /** Thời gian giữ khóa xử lý một cuộc nhỡ (đủ cho tra Contact + tạo Ticket; tự nhả nếu tiến trình chết) */
     private const MISSED_CALL_LOCK_SECONDS = 180;
 
+    /** Thời gian đổ chuông tối đa của máy nhánh do backend gọi qua AMI Originate (mili giây): giám sát, mời hội nghị */
+    private const RING_TIMEOUT_MS = 120000;
+
     private const PBX_UNAVAILABLE ='Không kết nối được tổng đài. Vui lòng thử lại hoặc báo quản trị viên.';
 
     private const RECORDING_UNAVAILABLE = 'Chưa lấy được file ghi âm của cuộc gọi này. Vui lòng thử lại sau ít phút.';
@@ -3622,8 +3625,8 @@ class CallTicketController extends Controller
      */
     const WORKFORCE_MAX_RANGE_DAYS = 31;
 
-    // Cuộc gọi nội bộ của máy được mời bắt đầu cách lúc tạo phiên hội nghị không quá (đổ chuông tối đa 30 giây + trễ mạng)
-    const CONFERENCE_INVITE_MATCH_SECONDS = 90;
+    // Cuộc gọi nội bộ của máy được mời bắt đầu cách lúc tạo phiên hội nghị không quá (đổ chuông tối đa 120 giây + trễ mạng)
+    const CONFERENCE_INVITE_MATCH_SECONDS = 180;
 
     /**
      * Kiểm tra khoảng ngày của biểu đồ Nhân sự. Trả về thông báo lỗi, hoặc null khi hợp lệ.
@@ -3843,7 +3846,7 @@ class CallTicketController extends Controller
                 'CallerID' => $callerId,
                 'Async' => 'true',
                 'ActionID' => $actionId,
-                'Timeout' => 30000,
+                'Timeout' => self::RING_TIMEOUT_MS,
             ]);
 
             $client = AsteriskAmiService::createClient();
@@ -4209,7 +4212,7 @@ class CallTicketController extends Controller
                 'Priority' => 1,
                 'CallerID' => "Hoi nghi: {$agentExt} <{$agentExt}>",
                 'Async' => 'true',
-                'Timeout' => 45000,
+                'Timeout' => self::RING_TIMEOUT_MS,
             ]);
             fwrite($fp, $originateCmd->serialize());
             while (! feof($fp)) {

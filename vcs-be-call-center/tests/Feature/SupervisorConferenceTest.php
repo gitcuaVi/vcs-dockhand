@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
+use App\Http\Controllers\Managers\CallTicketController;
 use App\Services\Ami\AmiAction;
 use App\Services\Ami\AmiClient;
 use App\Services\Ami\AmiMessage;
@@ -178,6 +179,18 @@ final class SupervisorConferenceTest extends TestCase
         $this->assertSame('ChanSpy', $o['Application']);
         // Có "-" sau số máy: không khớp nhầm máy 5 chữ số cùng tiền tố (PJSIP/20021-...)
         $this->assertSame('PJSIP/2002-,qBE', $o['Data']);
+        // Máy Supervisor đổ chuông tối đa 120 giây (Originate tính bằng mili giây)
+        $this->assertSame('120000', $o['Timeout']);
+    }
+
+    #[Test]
+    public function conference_invite_match_window_covers_the_whole_ring_time(): void
+    {
+        // Máy được mời nghe ở giây cuối của lượt đổ chuông vẫn phải khớp phiên hội nghị
+        $ringSeconds = (new \ReflectionClassConstant(CallTicketController::class, 'RING_TIMEOUT_MS'))->getValue() / 1000;
+
+        $this->assertSame(120, $ringSeconds);
+        $this->assertGreaterThan($ringSeconds, CallTicketController::CONFERENCE_INVITE_MATCH_SECONDS);
     }
 
     #[Test]
