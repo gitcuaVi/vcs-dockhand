@@ -133,8 +133,10 @@ services:
       RECORDING_S3_PREFIX: ${RECORDING_S3_PREFIX:-recordings}
       # true = Private Note lưu link thẳng của kho (stack vcs-rustfs phải đặt RUSTFS_PUBLIC_READ=true)
       RECORDING_S3_PUBLIC_LINK: ${RECORDING_S3_PUBLIC_LINK:-false}
-      # Số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file
-      RECORDING_LOCAL_KEEP_DAYS: ${RECORDING_LOCAL_KEEP_DAYS:-1}
+      # Số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file; 0 = xóa ngay khi dùng xong
+      RECORDING_LOCAL_KEEP_DAYS: ${RECORDING_LOCAL_KEEP_DAYS:-0}
+      # Thời hạn lưu ghi âm (ngày), đặt BẰNG RUSTFS_RETENTION_DAYS: quá hạn thì không tạo lại file từ WAV; 0 = không giới hạn
+      RECORDING_RETENTION_DAYS: ${RECORDING_RETENTION_DAYS:-0}
       # micti (tên dịch vụ trong stack)
       MICTI_HOST: micti
       MICTI_PORT: 3001
@@ -147,7 +149,7 @@ services:
       MITEK_TURN_PASSWORD: ${WEBRTC_TURN_PASSWORD:-}
       MITEK_SIP_CONFIG_KEY: ${WEBRTC_SIP_CONFIG_KEY:-}
     volumes:
-      - recordings:/var/www/html/public/uploads/recordings
+      - recordings:/var/www/html/storage/app/private/recordings
       - alert-logs:/var/www/html/storage/logs/alerts
     networks: [backend]
 
@@ -176,7 +178,7 @@ services:
       - -c
       - 'while true; do php artisan schedule:run --no-interaction; sleep $$((60 - $$(date +%-S))); done'
     volumes:
-      - recordings:/var/www/html/public/uploads/recordings
+      - recordings:/var/www/html/storage/app/private/recordings
       - alert-logs:/var/www/html/storage/logs/alerts
     networks: [backend]
 

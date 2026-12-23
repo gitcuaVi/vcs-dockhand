@@ -61,13 +61,15 @@ return [
         ],
 
         // Kho file ghi âm OGG (App\Services\RecordingStorage).
-        // local (mặc định): thư mục public/uploads/recordings (trên server gắn /opt/webapp/data-tplus/recordings).
+        // local (mặc định): thư mục storage/app/private/recordings (volume recordings), nằm ngoài public/ (finding A2 vòng 3).
         // s3: AWS S3 / Viettel Cloud / MinIO... chỉ cần điền các biến RECORDING_S3_*, không sửa code.
         'recordings' => [
             'driver' => env('RECORDING_DISK_DRIVER', 'local'),
             'root' => env('RECORDING_DISK_DRIVER', 'local') === 'local'
-                ? public_path('uploads/recordings')
+                ? storage_path('app/private/recordings')
                 : env('RECORDING_S3_PREFIX', 'recordings'),
+            // Nơi sox chuyển đổi và nơi giữ file khi kho S3 chưa nhận được
+            'work_dir' => storage_path('app/private/recordings'),
             'key' => env('RECORDING_S3_KEY'),
             'secret' => env('RECORDING_S3_SECRET'),
             'region' => env('RECORDING_S3_REGION', 'us-east-1'),
@@ -76,8 +78,10 @@ return [
             'use_path_style_endpoint' => filter_var(env('RECORDING_S3_PATH_STYLE', false), FILTER_VALIDATE_BOOLEAN),
             // true: lưu link thẳng của kho vào DB / Private Note (bucket phải cho đọc công khai từng file)
             'public_link' => filter_var(env('RECORDING_S3_PUBLIC_LINK', false), FILTER_VALIDATE_BOOLEAN),
-            // Dùng s3: số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file (lệnh cti:recordings-sync)
-            'local_keep_days' => (int) env('RECORDING_LOCAL_KEEP_DAYS', 1),
+            // Dùng s3: số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file; 0 = xóa ngay khi dùng xong
+            'local_keep_days' => (int) env('RECORDING_LOCAL_KEEP_DAYS', 0),
+            // Dùng s3: thời hạn lưu ghi âm (ngày), đặt bằng RUSTFS_RETENTION_DAYS. Quá hạn thì không tạo lại OGG từ WAV; 0 = không giới hạn
+            'retention_days' => (int) env('RECORDING_RETENTION_DAYS', 0),
             'visibility' => 'private',
             'throw' => true,
             'report' => false,

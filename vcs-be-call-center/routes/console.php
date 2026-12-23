@@ -26,5 +26,5 @@ Schedule::command('cti:fd-sync')->everyMinute()->withoutOverlapping(10);
 // Thử lại Private Note ghi âm đã lỗi khi gán Ticket (T9): tối đa 6 lần mỗi Note, 5 Note mỗi lượt
 Schedule::command('calls:retry-recording-notes')->everyMinute()->withoutOverlapping(10);
 
-// Kho ghi âm S3: đẩy lại file lần trước đẩy lỗi, xóa bản trên máy chủ khi kho đã có (kho local thì không làm gì)
+// Kho ghi âm S3: đẩy lại file lần trước đẩy lỗi, dọn bản còn sót trên máy chủ khi kho đã có (kho local thì không làm gì)
 Schedule::command('cti:recordings-sync')->hourly()->withoutOverlapping(60);

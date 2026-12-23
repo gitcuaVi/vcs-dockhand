@@ -35,16 +35,15 @@ final class ReviewDh01RecordingLinksTest extends TestCase
 
     private const DOMAIN = 'demo.freshdesk.com';
 
-    private string $publicDir;
+    private string $workDir;
 
     protected function setUp(): void
     {
         parent::setUp();
-        // Thư mục public riêng cho test: lệnh đổi tên không đụng file ghi âm thật của máy
-        $this->publicDir = sys_get_temp_dir().'/a2_'.uniqid();
-        mkdir($this->publicDir.'/uploads/recordings', 0777, true);
-        $this->app->usePublicPath($this->publicDir);
-        config(['app.url' => self::APP_URL, 'app.recording_link_secret' => 'bi-mat-thu-nghiem']);
+        // Thư mục riêng cho test: lệnh đổi tên không đụng file ghi âm thật của máy
+        $this->workDir = sys_get_temp_dir().'/a2_'.uniqid();
+        mkdir($this->workDir, 0777, true);
+        config(['filesystems.disks.recordings.work_dir' => $this->workDir, 'app.url' => self::APP_URL, 'app.recording_link_secret' => 'bi-mat-thu-nghiem']);
 
         $this->createMitekTables();
         Schema::table('groups', fn (Blueprint $t) => $t->text('config')->nullable());
@@ -63,16 +62,14 @@ final class ReviewDh01RecordingLinksTest extends TestCase
 
     protected function tearDown(): void
     {
-        array_map('unlink', glob($this->publicDir.'/uploads/recordings/*') ?: []);
-        @rmdir($this->publicDir.'/uploads/recordings');
-        @rmdir($this->publicDir.'/uploads');
-        @rmdir($this->publicDir);
+        array_map('unlink', glob($this->workDir.'/*') ?: []);
+        @rmdir($this->workDir);
         parent::tearDown();
     }
 
     private function recordingsDir(): string
     {
-        return $this->publicDir.'/uploads/recordings';
+        return $this->workDir;
     }
 
     /** File và liên kết theo cách đặt tên cũ (recording-<mã cuộc gọi>.ogg) */

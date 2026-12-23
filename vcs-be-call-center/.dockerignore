@@ -5,6 +5,8 @@
 vendor
 node_modules
 storage/logs/*
+storage/app/private/recordings
+public/uploads
 storage/framework/cache/*
 storage/framework/sessions/*
 storage/framework/views/*

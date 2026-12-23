@@ -15,13 +15,13 @@ class RecordingConverter
     protected $downloadTimeout = 30;
 
     /**
-     * Lấy đường dẫn thư mục lưu trữ file ghi âm OGG bền vững
+     * Lấy đường dẫn thư mục làm việc của file ghi âm OGG (ngoài public/, xem config filesystems.disks.recordings.work_dir)
      *
      * @return string
      */
     public function getStorageDir()
     {
-        $dir = public_path('uploads'.DIRECTORY_SEPARATOR.'recordings');
+        $dir = (string) config('filesystems.disks.'.RecordingStorage::DISK.'.work_dir');
         if (! is_dir($dir) && ! @mkdir($dir, 0755, true) && ! is_dir($dir)) {
             Log::error("[RecordingConverter] Không tạo được thư mục lưu ghi âm {$dir}: user web không có quyền ghi (cần tạo sẵn và chown www-data trong image)");
         }
@@ -317,7 +317,9 @@ class RecordingConverter
         $persistentPath = $persistentDir.DIRECTORY_SEPARATOR.$oggFilename;
         $storage = app(RecordingStorage::class);
         // Kho ghi âm ngoài (S3): máy này chưa có file thì kéo về trước khi quyết định chuyển đổi lại
-        $storage->pullIfMissing($oggFilename, $persistentPath);
+        if ($storage->pullIfMissing($oggFilename, $persistentPath)) {
+            $storage->discardLocalCopyAfterUse($oggFilename, $persistentPath);
+        }
 
         // Idempotency: Nếu file OGG đã tồn tại và hợp lệ trên storage bền vững, dùng luôn (chỉ chuyển đổi 1 lần)
         if (file_exists($persistentPath) && filesize($persistentPath) > 0 && $this->verifyOggFormat($persistentPath)) {
@@ -332,6 +334,13 @@ class RecordingConverter
                 'duration_seconds' => $durSec,
                 'temp_files' => [],
             ];
+        }
+
+        // Quá thời hạn lưu và kho không còn file: không tạo lại từ WAV, nếu không link cũ trong Note sẽ sống lại (finding A2 vòng 3)
+        if ($storage->isExpired($oggFilename)) {
+            Log::info("[RecordingConverter] Cuộc gọi {$callId} đã quá thời hạn lưu ghi âm, không chuyển đổi lại");
+
+            return null;
         }
 
         // Tiền kiểm tra proc_open() và công cụ chuyển đổi (SoX hoặc FFMpeg)
@@ -468,6 +477,7 @@ class RecordingConverter
 
             // Đẩy lên kho ghi âm (không làm gì khi kho là thư mục local này)
             $storage->publish($persistentPath, $oggFilename);
+            $storage->discardLocalCopyAfterUse($oggFilename, $persistentPath);
 
             $durSec = $this->getAudioDuration($persistentPath);
 

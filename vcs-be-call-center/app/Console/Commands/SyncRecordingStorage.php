@@ -14,6 +14,8 @@ use Throwable;
  * Kho ghi âm là S3: thư mục trên máy chủ app chỉ là nơi làm việc tạm.
  * - File chưa có trên kho (lần đẩy trước lỗi): đẩy lại.
  * - File kho đã có đủ và quá local_keep_days ngày: xóa bản trên máy chủ. Chưa chắc kho có file thì giữ lại.
+ *   Bình thường bản này đã bị xóa ngay khi dùng xong (RecordingStorage::discardLocalCopyAfterUse), lệnh dọn phần còn sót.
+ * - File đã quá thời hạn lưu mà kho không còn: xóa, không đẩy lại (nếu không link cũ sẽ sống lại).
  * Kho là thư mục local thì không làm gì.
  */
 final class SyncRecordingStorage extends Command
@@ -24,19 +26,27 @@ final class SyncRecordingStorage extends Command
 
     private const SECONDS_PER_DAY = 86400;
 
+    /** File vừa tạo có thể đang được dùng để đính kèm Note hoặc trả cho trình duyệt */
+    private const MIN_AGE_SECONDS = 600;
+
     public function handle(RecordingStorage $storage, RecordingConverter $converter): int
     {
         if ($storage->isLocal()) {
             return self::SUCCESS;
         }
-        $keepDays = max(0, (int) config('filesystems.disks.'.RecordingStorage::DISK.'.local_keep_days', 1));
-        $removeBefore = time() - $keepDays * self::SECONDS_PER_DAY;
+        $removeBefore = time() - max($storage->localKeepDays() * self::SECONDS_PER_DAY, self::MIN_AGE_SECONDS);
         $pushed = $removed = $failed = 0;
 
         foreach (glob($converter->getStorageDir().DIRECTORY_SEPARATOR.'recording-*.ogg') ?: [] as $path) {
             $name = basename($path);
             try {
                 if (! $storage->isStored($name, $path)) {
+                    if ($storage->isExpired($name)) {
+                        unlink($path);
+                        $removed++;
+
+                        continue;
+                    }
                     $storage->publish($path, $name);
                     if (! $storage->isStored($name, $path)) {
                         $failed++;

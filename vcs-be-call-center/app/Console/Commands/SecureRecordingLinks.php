@@ -18,6 +18,7 @@ use Throwable;
  * Finding A2 review DH01: chuyển file ghi âm OGG sang tên không đoán được (RecordingConverter::oggFilename).
  * 1. Đổi tên file recording-<mã cuộc gọi>.ogg -> recording-<mã cuộc gọi>-<mã kiểm tra>.ogg. Cũng dùng khi đổi RECORDING_LINK_SECRET:
  *    file có mã kiểm tra theo khoá cũ (APP_KEY hoặc RECORDING_LINK_SECRET_PREVIOUS) được đổi sang mã theo khoá mới.
+ *    Xét cả thư mục làm việc và kho S3 (bản trên máy chủ bị xóa khi kho đã có file, nên phần lớn file chỉ còn trên kho).
  * 2. Sửa call_ticket_associations.recording_url sang link mới.
  * 3. Sửa link trong Private Note Freshdesk (freshdesk_note_id) qua API.
  * Mặc định chỉ in ra việc sẽ làm; thêm --apply mới thay đổi. Chạy lại an toàn: phần đã chuyển thì bỏ qua.
@@ -68,7 +69,14 @@ final class SecureRecordingLinks extends Command
         }
         $this->info($this->apply ? '== CHẠY THẬT ==' : '== CHẠY THỬ (không thay đổi gì, thêm --apply để thực hiện) ==');
 
-        foreach ($this->pendingFiles() as [$oldName, $newName]) {
+        try {
+            $pendingFiles = $this->pendingFiles();
+        } catch (Throwable $e) {
+            $this->error('Không liệt kê được file trên kho ghi âm, chưa kết luận được: '.$e->getMessage());
+
+            return self::FAILURE;
+        }
+        foreach ($pendingFiles as [$oldName, $newName]) {
             $this->stats['files']++;
             $this->line("File: {$oldName} -> {$newName}");
             if ($this->apply && ! $this->renameFile($oldName, $newName)) {
@@ -96,20 +104,38 @@ final class SecureRecordingLinks extends Command
     private function pendingFiles(): array
     {
         $pending = [];
-        foreach (glob((new RecordingConverter)->getStorageDir().DIRECTORY_SEPARATOR.'recording-*.ogg') ?: [] as $path) {
-            $name = basename($path);
-            if (preg_match(self::OLD_NAME, $name, $m) !== 1) {
-                continue;
-            }
-            $target = $this->targetName($name, $m[1]);
-            if ($target !== null) {
-                $pending[] = [$name, $target];
+        $localNames = array_map('basename', glob((new RecordingConverter)->getStorageDir().DIRECTORY_SEPARATOR.'recording-*.ogg') ?: []);
+        foreach ($localNames as $name) {
+            $this->addPending($pending, $name);
+        }
+        $storedCount = 0;
+        $isLocalName = array_flip($localNames);
+        foreach (app(RecordingStorage::class)->filenames() as $name) {
+            $storedCount++;
+            if (! isset($isLocalName[$name])) {
+                $this->addPending($pending, $name);
             }
         }
+        $this->line('Đã quét: '.count($localNames)." file trên máy chủ, {$storedCount} file trên kho S3");
+        $pending = array_values($pending);
         sort($pending);
         $limit = (int) $this->option('limit');
 
         return $limit > 0 ? array_slice($pending, 0, $limit) : $pending;
+    }
+
+    /**
+     * @param  array<string, array{0: string, 1: string}>  $pending
+     */
+    private function addPending(array &$pending, string $name): void
+    {
+        if (preg_match(self::OLD_NAME, $name, $m) !== 1) {
+            return;
+        }
+        $target = $this->targetName($name, $m[1]);
+        if ($target !== null) {
+            $pending[$name] = [$name, $target];
+        }
     }
 
     /**

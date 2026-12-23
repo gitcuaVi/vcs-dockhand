@@ -68,6 +68,8 @@ class CallTicketController extends Controller
 
     private const RECORDING_UNAVAILABLE = 'Chưa lấy được file ghi âm của cuộc gọi này. Vui lòng thử lại sau ít phút.';
 
+    private const RECORDING_EXPIRED = 'Ghi âm của cuộc gọi này đã hết hạn lưu.';
+
     /** Context dialplan của chặng hàng đợi đổ chuông tới máy nhánh (Local/<máy>@from-queue-...) */
     private const QUEUE_DIALPLAN_CONTEXT = 'from-queue';
 
@@ -3007,8 +3009,8 @@ class CallTicketController extends Controller
         $contentType = ($fileExt === 'ogg') ? 'audio/ogg' : 'audio/x-wav';
 
         // Nếu file nằm trực tiếp trên storage cục bộ, đọc trực tiếp để tối ưu tốc độ
-        // (chỉ đọc file âm thanh nằm bên trong thư mục public, chống đọc file tuỳ ý qua "../")
-        $localFullPath = $this->safeLocalRecordingPath($url);
+        // (chỉ nhận đúng link nghe lại của app có mã kiểm tra, chống đọc file tuỳ ý qua "../")
+        $localFullPath = $this->appRecordingPath((string) $url);
         if ($localFullPath !== null) {
             $content = file_get_contents($localFullPath);
         } else {
@@ -3075,21 +3077,66 @@ class CallTicketController extends Controller
     }
 
     /**
-     * @return string|null đường dẫn thật của file âm thanh nằm trong thư mục public, null nếu không hợp lệ
+     * File trên máy chủ ứng với link nghe lại của app (/uploads/recordings/<tên>); máy chủ không còn thì kéo về từ kho S3.
+     * Trả null nếu không phải link của app hoặc không có file.
      */
-    private function safeLocalRecordingPath($url)
+    private function appRecordingPath(string $url): ?string
     {
-        $publicRoot = realpath(public_path());
-        $fullPath = realpath(public_path(ltrim((string) parse_url($url, PHP_URL_PATH), '/')));
-        if ($publicRoot === false || $fullPath === false || ! is_file($fullPath) || filesize($fullPath) === 0) {
+        $urlPath = (string) parse_url($url, PHP_URL_PATH);
+        $filename = basename($urlPath);
+        if (! str_ends_with($urlPath, '/uploads/recordings/'.$filename) || preg_match(RecordingStorage::FILENAME_PATTERN, $filename) !== 1) {
             return null;
         }
-        if (strpos($fullPath, $publicRoot.DIRECTORY_SEPARATOR) !== 0) {
+        $path = (new RecordingConverter)->getStorageDir().DIRECTORY_SEPARATOR.$filename;
+        $storage = app(RecordingStorage::class);
+        if (! $storage->pullIfMissing($filename, $path)) {
             return null;
         }
-        $ext = strtolower(pathinfo($fullPath, PATHINFO_EXTENSION));
+        $storage->discardLocalCopyAfterUse($filename, $path);
 
-        return in_array($ext, ['ogg', 'wav', 'gsm'], true) ? $fullPath : null;
+        return $path;
+    }
+
+    /**
+     * Kho S3 đã có file và lần nghe trước đã ghi thời lượng: trả link luôn, không kéo file về máy chủ.
+     * Trả null khi chưa đủ thông tin hoặc kho không truy cập được (đi tiếp luồng thường).
+     *
+     * @return array<string, mixed>|null
+     */
+    private function storedRecordingData(string $uniqueId, string $oggFilename): ?array
+    {
+        $meta = \Cache::get("rec_meta_v2_{$uniqueId}");
+        $storage = app(RecordingStorage::class);
+        if (! is_array($meta) || empty($meta['recording_duration_seconds']) || $storage->isLocal()) {
+            return null;
+        }
+        try {
+            if ($storage->locate($oggFilename) === null) {
+                return null;
+            }
+        } catch (\Throwable $e) {
+            \Log::warning("[getCallRecording] Chưa kiểm tra được kho ghi âm cho cuộc gọi {$uniqueId}: ".$e->getMessage());
+
+            return null;
+        }
+
+        return [
+            'call_uniqueid' => $uniqueId,
+            'recording_uniqueid' => $meta['recording_uniqueid'] ?? $uniqueId,
+            'recording_url' => (new RecordingConverter)->getPublicUrl($oggFilename),
+            'recording_duration_seconds' => $meta['recording_duration_seconds'],
+            'mime_type' => 'audio/ogg',
+        ];
+    }
+
+    /** Không có file OGG để trả: phân biệt cuộc gọi đã quá thời hạn lưu với lỗi chuyển đổi */
+    private function recordingNotCreatedResponse(string $oggFilename): JsonResponse
+    {
+        if (app(RecordingStorage::class)->isExpired($oggFilename)) {
+            return response()->json(['code' => 410, 'message' => self::RECORDING_EXPIRED], 410);
+        }
+
+        return response()->json(['code' => 500, 'message' => self::RECORDING_UNAVAILABLE], 500);
     }
 
     /**
@@ -3112,6 +3159,11 @@ class CallTicketController extends Controller
             $converter = new RecordingConverter;
             $oggFilename = $converter->oggFilename($uniqueId);
             $persistentPath = $converter->getStorageDir().DIRECTORY_SEPARATOR.$oggFilename;
+
+            $stored = $request->query('stream') == '1' ? null : $this->storedRecordingData($uniqueId, $oggFilename);
+            if ($stored !== null) {
+                return response()->json(['code' => 200, 'message' => 'Thành công', 'data' => $stored], 200);
+            }
 
             // 1. Nếu OGG đã tồn tại và hợp lệ trên storage bền vững
             if (file_exists($persistentPath) && filesize($persistentPath) > 0 && $converter->verifyOggFormat($persistentPath)) {
@@ -3188,10 +3240,7 @@ class CallTicketController extends Controller
 
             $conversion = $converter->convertToOgg($wavUrl, $uniqueId);
             if (! $conversion || empty($conversion['url']) || ! file_exists($conversion['path']) || filesize($conversion['path']) === 0) {
-                return response()->json([
-                    'code' => 500,
-                    'message' => self::RECORDING_UNAVAILABLE,
-                ], 500);
+                return $this->recordingNotCreatedResponse($oggFilename);
             }
 
             $durationSec = $conversion['duration_seconds'] ?? $converter->getAudioDuration($conversion['path']);
@@ -3297,10 +3346,7 @@ class CallTicketController extends Controller
 
             $conversion = $converter->convertToOgg($wavUrl, $uniqueId);
             if (! $conversion || empty($conversion['path']) || ! file_exists($conversion['path'])) {
-                return response()->json([
-                    'code' => 500,
-                    'message' => self::RECORDING_UNAVAILABLE,
-                ], 500);
+                return $this->recordingNotCreatedResponse($oggFilename);
             }
 
             return response()->download($conversion['path'], $oggFilename, [

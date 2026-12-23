@@ -16,8 +16,6 @@ final class RecordingStorageTest extends TestCase
 {
     private string $dir;
 
-    private ?string $publicDir = null;
-
     protected function setUp(): void
     {
         parent::setUp();
@@ -27,11 +25,7 @@ final class RecordingStorageTest extends TestCase
 
     protected function tearDown(): void
     {
-        array_map('unlink', glob($this->dir.'/*') ?: []);
-        rmdir($this->dir);
-        if ($this->publicDir !== null) {
-            File::deleteDirectory($this->publicDir);
-        }
+        File::deleteDirectory($this->dir);
         parent::tearDown();
     }
 
@@ -47,7 +41,7 @@ final class RecordingStorageTest extends TestCase
     {
         $storage = app(RecordingStorage::class);
         $this->assertTrue($storage->isLocal());
-        $this->assertSame(public_path('uploads/recordings'), config('filesystems.disks.recordings.root'));
+        $this->assertSame(storage_path('app/private/recordings'), config('filesystems.disks.recordings.root'));
 
         $storage->publish($this->dir.'/khong-co.ogg', 'recording-1.ogg');
         $this->assertFalse($storage->pullIfMissing('recording-1.ogg', $this->dir.'/recording-1.ogg'));
@@ -80,10 +74,10 @@ final class RecordingStorageTest extends TestCase
     public function playback_link_redirects_to_temporary_url_on_remote_disk(): void
     {
         $this->useRemoteDisk();
-        Storage::disk(RecordingStorage::DISK)->put('recording-7.ogg', 'OggS');
+        Storage::disk(RecordingStorage::DISK)->put('recording-7-ab12ab12ab12ab12ab12.ogg', 'OggS');
 
-        $this->get('/uploads/recordings/recording-7.ogg')->assertRedirect();
-        $this->get('/uploads/recordings/recording-8.ogg')->assertNotFound();
+        $this->get('/uploads/recordings/recording-7-ab12ab12ab12ab12ab12.ogg')->assertRedirect();
+        $this->get('/uploads/recordings/recording-8-ab12ab12ab12ab12ab12.ogg')->assertNotFound();
     }
 
     #[Test]
@@ -91,9 +85,9 @@ final class RecordingStorageTest extends TestCase
     {
         $storage = app(RecordingStorage::class);
 
-        $this->assertSame('2026/12/11/recording-1796996656_9-ab12.ogg', $storage->key('recording-1796996656_9-ab12.ogg'));
+        $this->assertSame('2026/12/11/recording-1796996656_9-ab12ab12ab12ab12ab12.ogg', $storage->key('recording-1796996656_9-ab12ab12ab12ab12ab12.ogg'));
         // 17:30 UTC ngày 11 = 00:30 ngày 12 giờ Việt Nam
-        $this->assertSame('2026/12/12/recording-1797009856_1-ab12.ogg', $storage->key('recording-1797009856_1-ab12.ogg'));
+        $this->assertSame('2026/12/12/recording-1797009856_1-ab12ab12ab12ab12ab12.ogg', $storage->key('recording-1797009856_1-ab12ab12ab12ab12ab12.ogg'));
     }
 
     #[Test]
@@ -107,7 +101,7 @@ final class RecordingStorageTest extends TestCase
     {
         $this->useRemoteDisk();
         $storage = app(RecordingStorage::class);
-        $name = 'recording-1796996656_9-ab12.ogg';
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
         file_put_contents($this->dir.'/'.$name, 'OggS-moi');
 
         $storage->publish($this->dir.'/'.$name, $name);
@@ -126,7 +120,7 @@ final class RecordingStorageTest extends TestCase
     {
         $this->useRemoteDisk();
         $storage = app(RecordingStorage::class);
-        $name = 'recording-1796996656_9-ab12.ogg';
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
         Storage::disk(RecordingStorage::DISK)->put($name, 'OggS-cu');
 
         $this->assertSame($name, $storage->locate($name));
@@ -139,7 +133,7 @@ final class RecordingStorageTest extends TestCase
     {
         $this->useRemoteDisk();
         config(['filesystems.disks.recordings.public_link' => true]);
-        $name = 'recording-1796996656_9-ab12.ogg';
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
         Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$name, 'OggS');
 
         $url = (new RecordingConverter)->getPublicUrl($name);
@@ -152,7 +146,7 @@ final class RecordingStorageTest extends TestCase
     {
         $this->useRemoteDisk();
         config(['app.url' => 'https://cti.example.test/']);
-        $name = 'recording-1796996656_9-ab12.ogg';
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
         $appLink = 'https://cti.example.test/uploads/recordings/'.$name;
 
         config(['filesystems.disks.recordings.public_link' => true]);
@@ -172,9 +166,9 @@ final class RecordingStorageTest extends TestCase
         ]]);
         Storage::forgetDisk(RecordingStorage::DISK);
 
-        $url = Storage::disk(RecordingStorage::DISK)->url('2026/12/11/recording-1796996656_9-ab12.ogg');
+        $url = Storage::disk(RecordingStorage::DISK)->url('2026/12/11/recording-1796996656_9-ab12ab12ab12ab12ab12.ogg');
 
-        $this->assertSame('https://s3.example.test/vcs-callcenter/recordings/2026/12/11/recording-1796996656_9-ab12.ogg', $url);
+        $this->assertSame('https://s3.example.test/vcs-callcenter/recordings/2026/12/11/recording-1796996656_9-ab12ab12ab12ab12ab12.ogg', $url);
         Storage::forgetDisk(RecordingStorage::DISK);
     }
 
@@ -193,11 +187,11 @@ final class RecordingStorageTest extends TestCase
     public function cleanup_removes_old_local_file_only_when_storage_has_the_same_file(): void
     {
         $this->useRemoteDisk();
-        $dir = $this->useTemporaryPublicPath();
-        $stored = 'recording-1796996656_9-ab12.ogg';
-        $missing = 'recording-1796996657_1-ab12.ogg';
-        $different = 'recording-1796996658_1-ab12.ogg';
-        $recent = 'recording-1796996659_1-ab12.ogg';
+        $dir = $this->useTemporaryWorkDir();
+        $stored = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
+        $missing = 'recording-1796996657_1-ab12ab12ab12ab12ab12.ogg';
+        $different = 'recording-1796996658_1-ab12ab12ab12ab12ab12.ogg';
+        $recent = 'recording-1796996659_1-ab12ab12ab12ab12ab12.ogg';
         foreach ([$stored, $missing, $different, $recent] as $name) {
             file_put_contents($dir.'/'.$name, 'OggS-day-du');
         }
@@ -220,8 +214,8 @@ final class RecordingStorageTest extends TestCase
     #[Test]
     public function cleanup_keeps_local_file_when_storage_fails_and_does_nothing_on_local_disk(): void
     {
-        $dir = $this->useTemporaryPublicPath();
-        $name = 'recording-1796996656_9-ab12.ogg';
+        $dir = $this->useTemporaryWorkDir();
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
         file_put_contents($dir.'/'.$name, 'OggS');
         touch($dir.'/'.$name, time() - 3 * 86400);
 
@@ -236,12 +230,12 @@ final class RecordingStorageTest extends TestCase
         $this->assertFileExists($dir.'/'.$name);
     }
 
-    private function useTemporaryPublicPath(): string
+    private function useTemporaryWorkDir(): string
     {
-        $this->publicDir = $this->dir.'_public';
-        mkdir($this->publicDir.'/uploads/recordings', 0777, true);
-        $this->app->usePublicPath($this->publicDir);
+        $workDir = $this->dir.'/lam-viec';
+        mkdir($workDir, 0777, true);
+        config(['filesystems.disks.recordings.work_dir' => $workDir]);
 
-        return $this->publicDir.'/uploads/recordings';
+        return $workDir;
     }
 }

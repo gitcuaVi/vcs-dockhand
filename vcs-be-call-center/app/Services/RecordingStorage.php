@@ -5,26 +5,33 @@ declare(strict_types=1);
 namespace App\Services;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use RuntimeException;
 use Throwable;
 
 /**
  * Kho lưu file ghi âm OGG (disk `recordings` trong config/filesystems.php).
  *
- * Thư mục local `public/uploads/recordings` luôn là nơi làm việc: sox chuyển đổi tại đây, các chỗ khác đọc file tại đây.
+ * Thư mục local `storage/app/private/recordings` luôn là nơi làm việc: sox chuyển đổi tại đây, các chỗ khác đọc file tại đây.
+ * Thư mục nằm ngoài public/ nên web server không trả thẳng file (finding A2 vòng 3).
  * - RECORDING_DISK_DRIVER=local (mặc định): disk trỏ đúng thư mục đó, mọi hàm dưới đây không làm gì thêm.
  * - RECORDING_DISK_DRIVER=s3: file sau chuyển đổi được đẩy lên bucket; máy nào thiếu file thì kéo về từ bucket.
  *   Trong bucket file nằm theo ngày gọi: <prefix>/<năm>/<tháng>/<ngày>/<tên file>. Ngày suy ra từ tên file nên không cần lưu thêm.
+ *   Bucket đã có đúng file thì bản trên máy chủ bị xóa ngay khi dùng xong (RECORDING_LOCAL_KEEP_DAYS=0).
  * Link nghe lại lưu vào DB / Private Note:
  * - RECORDING_S3_PUBLIC_LINK=true: link thẳng của kho (bucket phải cho đọc công khai từng file, xem vcs-rustfs).
- * - Còn lại, hoặc file chưa lên được kho: https://<APP_URL>/uploads/recordings/<tên file>, app tự chuyển sang link tạm của kho.
+ * - Còn lại, hoặc file chưa lên được kho: https://<APP_URL>/uploads/recordings/<tên file> (RecordingFileController).
  */
 class RecordingStorage
 {
     public const DISK = 'recordings';
 
-    public const FILENAME_PATTERN = '/^recording-[A-Za-z0-9_\-]+\.ogg$/';
+    /** Tên file hợp lệ luôn kết thúc bằng mã kiểm tra 20 ký tự hex (RecordingConverter::LINK_TAG_LENGTH) */
+    public const FILENAME_PATTERN = '/^recording-[A-Za-z0-9_\-]+-[0-9a-f]{20}\.ogg$/';
+
+    private const SECONDS_PER_DAY = 86400;
 
     /** Tên file bắt đầu bằng mã cuộc gọi của tổng đài: <giây Unix lúc bắt đầu>_<số thứ tự> */
     private const CALL_TIME_PATTERN = '/^recording-(\d{10})_\d+/';
@@ -71,6 +78,74 @@ class RecordingStorage
         $key = $this->locate($filename);
 
         return $key !== null && $this->disk()->size($key) === filesize($localPath);
+    }
+
+    /**
+     * Tên mọi file ghi âm đang nằm trên kho ngoài (kho local thì rỗng: đó chính là thư mục làm việc).
+     * Đọc lần lượt từng trang, không giữ cả danh sách trong bộ nhớ.
+     *
+     * @return iterable<int, string>
+     */
+    public function filenames(): iterable
+    {
+        if ($this->isLocal()) {
+            return;
+        }
+        $disk = $this->disk();
+        if (! $disk instanceof FilesystemAdapter) {
+            throw new RuntimeException('Kho ghi âm không hỗ trợ liệt kê file');
+        }
+        foreach ($disk->getDriver()->listContents('', true) as $item) {
+            $name = basename($item->path());
+            if ($item->isFile() && str_starts_with($name, 'recording-') && str_ends_with($name, '.ogg')) {
+                yield $name;
+            }
+        }
+    }
+
+    /** Số ngày giữ thêm bản trên máy chủ sau khi kho đã có file; 0 = xóa ngay khi dùng xong. */
+    public function localKeepDays(): int
+    {
+        return max(0, (int) config('filesystems.disks.'.self::DISK.'.local_keep_days', 0));
+    }
+
+    /**
+     * Cuộc gọi đã quá thời hạn lưu ghi âm (RECORDING_RETENTION_DAYS). Mã cuộc gọi không chứa thời điểm gọi thì không xét.
+     */
+    public function isExpired(string $filename): bool
+    {
+        $days = (int) config('filesystems.disks.'.self::DISK.'.retention_days', 0);
+
+        return $days > 0
+            && preg_match(self::CALL_TIME_PATTERN, $filename, $m) === 1
+            && (int) $m[1] < time() - $days * self::SECONDS_PER_DAY;
+    }
+
+    /**
+     * Xóa bản trên máy chủ khi request / lệnh hiện tại chạy xong (lúc đó đã đọc thời lượng, đính kèm vào Note, trả file).
+     * Không làm gì khi kho là thư mục local hoặc có đặt số ngày giữ thêm.
+     */
+    public function discardLocalCopyAfterUse(string $filename, string $localPath): void
+    {
+        if ($this->isLocal() || $this->localKeepDays() > 0) {
+            return;
+        }
+        app()->terminating(fn () => $this->discardLocalCopy($filename, $localPath));
+    }
+
+    /** Xóa bản trên máy chủ; kho chưa có đúng file này (hoặc kho lỗi) thì giữ lại cho lệnh cti:recordings-sync đẩy tiếp. */
+    public function discardLocalCopy(string $filename, string $localPath): bool
+    {
+        if ($this->isLocal() || ! is_file($localPath)) {
+            return false;
+        }
+        try {
+            return $this->isStored($filename, $localPath) && unlink($localPath);
+        } catch (Throwable $e) {
+            Log::warning("[RecordingStorage] Chưa xóa bản trên máy chủ của {$filename}: ".$e->getMessage());
+
+            return false;
+        }
     }
 
     /** Link thẳng của kho để lưu lâu dài; null nếu không bật link công khai hoặc kho chưa có file. */
