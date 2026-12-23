@@ -32,7 +32,6 @@ final class MitekNativeTest extends TestCase
         $this->createMitekTables();
         $this->seedTenantAndAgent('cti_supervisor');
         $this->createExtraTables();
-        $this->registerSqliteMd5();
         config([
             'mibe.micti_host' => 'micti.test',
             'mibe.micti_cti_port' => 3002,
@@ -144,7 +143,8 @@ final class MitekNativeTest extends TestCase
             ->assertJsonPath('success.user.extension', '2000')
             ->assertJsonPath('success.user.agentid', '20000')
             ->assertJsonPath('success.user.queues', '5000,0,5001')
-            ->assertJsonPath('success.user.secret', 'tenant-secret-1')
+            ->assertJsonPath('success.user.secret', 'tenant-1')
+            ->assertDontSee('tenant-secret-1')
             ->assertJsonPath('success.user.list_extension', [])
             ->assertJsonPath('success.user.list_did', [['text' => '02873001234', 'value' => '02873001234']]);
         $this->assertNotEmpty($response->json('success.cti_auth.access_token'));
@@ -307,15 +307,5 @@ final class MitekNativeTest extends TestCase
             ['did' => '02873001234', 'type' => 'outbound', 'status' => 'active'],
             ['did' => '02873009999', 'type' => 'inbound', 'status' => 'active'],
         ]);
-    }
-
-    private function registerSqliteMd5(): void
-    {
-        $pdo = DB::connection()->getPdo();
-        if ($pdo instanceof \Pdo\Sqlite) {
-            $pdo->createFunction('md5', 'md5', 1);
-        } elseif (method_exists($pdo, 'sqliteCreateFunction')) {
-            $pdo->sqliteCreateFunction('md5', 'md5', 1);
-        }
     }
 }

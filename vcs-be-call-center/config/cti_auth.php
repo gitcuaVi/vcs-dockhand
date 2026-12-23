@@ -11,7 +11,7 @@ return [
     | Sinh giá trị: openssl rand -hex 32
     */
 
-    // false = rollback khẩn: không chặn, chỉ ghi log
+    // false = rollback khẩn (ngoài production): không chặn khi thiếu quyền / sai định dạng tham số, chỉ ghi log. API vẫn cần token mới biết tenant
     'enforce' => filter_var(env('CTI_AUTH_ENFORCE', true), FILTER_VALIDATE_BOOLEAN),
 
     'app_key' => env('CTI_APP_KEY'),
@@ -26,7 +26,7 @@ return [
     // Số lần login tối đa / phút / tài khoản (không theo IP vì mọi request đi qua cùng một proxy)
     'login_max_attempts' => (int) env('CTI_LOGIN_MAX_ATTEMPTS', 10),
 
-    // Phút cache secret tenant và ma trận quyền (tránh truy vấn DB ở mỗi request)
+    // Phút cache "tenant còn tồn tại" và ma trận quyền (tránh truy vấn DB ở mỗi request)
     'cache_minutes' => (int) env('CTI_AUTH_CACHE_MINUTES', 5),
 
     // Tên miền riêng (CNAME) của Freshdesk nếu không dùng *.freshdesk.com, phân tách bằng dấu phẩy

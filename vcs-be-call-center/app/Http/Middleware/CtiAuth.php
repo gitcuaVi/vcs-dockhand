@@ -11,21 +11,21 @@ use App\Services\CtiAuth\CtiAuthException;
 use App\Services\CtiAuth\CtiTokenService;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\Cache;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
  * Kiểm tra access token CTI và khoá tenant theo token:
- * secret/groupId client gửi lên (body, query, header X-Secret, tham số URL) đều bị ghi đè
- * bằng giá trị lấy từ DB theo groupId trong token.
+ * - groupId client gửi lên (body, query, tham số URL) bị ghi đè bằng tenant trong token;
+ * - secret client gửi lên (body, query, header X-Secret, tham số URL) bị gỡ khỏi request, kể cả khi không có token:
+ *   khoá tenant không phải cách xác thực (finding S1).
  */
 final class CtiAuth
 {
     use RespondsWithCtiError;
 
     public const CLAIMS_ATTRIBUTE = 'cti_claims';
-
-    public const TENANT_ROUTE_PARAMS = ['secret', 'groupId'];
 
     /** Header riêng mang token CTI cho route Mitek jwt.auth (header Authorization đã chứa token Mitek). */
     public const CTI_TOKEN_HEADER = 'X-CTI-Authorization';
@@ -35,6 +35,7 @@ final class CtiAuth
         if ($request->isMethod('OPTIONS')) {
             return $next($request);
         }
+        $this->dropClientSecret($request);
 
         $token = $this->bearerToken($request);
         if ($token === null) {
@@ -43,12 +44,12 @@ final class CtiAuth
 
         try {
             $claims = CtiAuthConfig::tokenService()->verify($token, CtiTokenService::TYPE_ACCESS);
-            $secret = $this->tenantSecret((int) $claims['gid']);
+            $this->assertTenantExists((int) $claims['gid']);
         } catch (CtiAuthException $e) {
             return $this->rejectOrPass($request, $next, $e->getHttpStatus(), $e->getMessage());
         }
 
-        $this->bindTenant($request, $claims, $secret);
+        $this->bindTenant($request, $claims);
 
         return $next($request);
     }
@@ -64,39 +65,45 @@ final class CtiAuth
         return $matches[1];
     }
 
-    private function tenantSecret(int $groupId): string
+    private function assertTenantExists(int $groupId): void
     {
-        $secret = Cache::remember(
-            'cti_auth:group_secret:'.$groupId,
+        // null không được lưu đệm: chỉ nhớ tenant đang có, tenant vừa tạo dùng được ngay
+        $exists = Cache::remember(
+            'cti_auth:tenant_exists:'.$groupId,
             CtiAuthConfig::cacheSeconds(),
-            static fn () => Group::query()->where('id', $groupId)->value('secret'),
+            static fn (): ?bool => Group::query()->where('id', $groupId)->exists() ?: null,
         );
-        if (empty($secret)) {
+        if ($exists !== true) {
             throw new CtiAuthException('Tenant của token không tồn tại.', 401);
         }
+    }
 
-        return (string) $secret;
+    private function dropClientSecret(Request $request): void
+    {
+        $request->headers->remove('X-Secret');
+        $request->query->remove('secret');
+        $request->request->remove('secret');
+        if ($request->isJson()) {
+            $request->json()->remove('secret');
+        }
+        $route = $request->route();
+        if ($route instanceof Route) {
+            $route->forgetParameter('secret');
+        }
     }
 
     /**
      * @param  array<string, mixed>  $claims
      */
-    private function bindTenant(Request $request, array $claims, string $secret): void
+    private function bindTenant(Request $request, array $claims): void
     {
         $groupId = (int) $claims['gid'];
-        $request->merge(['secret' => $secret, 'groupId' => $groupId]);
-        $request->query->set('secret', $secret);
+        $request->merge(['groupId' => $groupId]);
         $request->query->set('groupId', $groupId);
-        $request->headers->set('X-Secret', $secret);
 
         $route = $request->route();
-        if ($route !== null && ! is_string($route)) {
-            $values = ['secret' => $secret, 'groupId' => $groupId];
-            foreach (self::TENANT_ROUTE_PARAMS as $name) {
-                if (in_array($name, $route->parameterNames(), true)) {
-                    $route->setParameter($name, $values[$name]);
-                }
-            }
+        if ($route instanceof Route && in_array('groupId', $route->parameterNames(), true)) {
+            $route->setParameter('groupId', $groupId);
         }
 
         $request->attributes->set(self::CLAIMS_ATTRIBUTE, $claims);

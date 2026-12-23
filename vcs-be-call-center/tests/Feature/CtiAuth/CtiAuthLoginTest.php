@@ -53,7 +53,8 @@ final class CtiAuthLoginTest extends TestCase
         $response = $this->login(['api_key' => 'client-must-be-ignored'])
             ->assertOk()
             ->assertJsonPath('success.user.type', 'hotdesk')
-            ->assertJsonPath('success.user.secret', 'tenant-secret-1')
+            ->assertJsonPath('success.user.secret', 'tenant-1')
+            ->assertDontSee('tenant-secret-1')
             ->assertJsonStructure(['success' => ['cti_auth' => ['access_token', 'expires_in', 'refresh_token', 'refresh_expires_in']]]);
 
         $claims = CtiAuthConfig::tokenService()->verify($response->json('success.cti_auth.access_token'), CtiTokenService::TYPE_ACCESS);

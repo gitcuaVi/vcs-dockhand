@@ -28,6 +28,7 @@ final class CtiMiddlewareTest extends TestCase
         $echo = static fn (Request $request, ?string $secret = null): array => [
             'body_secret' => $request->input('secret'),
             'query_secret' => $request->query('secret'),
+            'header_secret' => $request->header('X-Secret'),
             'route_secret' => $secret,
             'groupId' => $request->input('groupId'),
             'api_key' => $request->input('api_key'),
@@ -52,24 +53,57 @@ final class CtiMiddlewareTest extends TestCase
     }
 
     #[Test]
-    public function client_tenant_values_are_overridden_by_token_tenant_everywhere(): void
+    public function tenant_comes_from_the_token_and_any_client_secret_is_dropped(): void
     {
         $this->postJson('/api/v1/__test/echo?secret=tenant-secret-2&groupId=2', [
             'secret' => 'tenant-secret-2',
             'groupId' => 2,
             'api_key' => 'stolen',
-        ], $this->bearer())
+        ], $this->bearer() + ['X-Secret' => 'tenant-secret-2'])
             ->assertOk()
-            ->assertJson([
-                'body_secret' => 'tenant-secret-1',
-                'query_secret' => 'tenant-secret-1',
+            ->assertExactJson([
+                'body_secret' => null,
+                'query_secret' => null,
+                'header_secret' => null,
+                'route_secret' => null,
                 'groupId' => 1,
                 'api_key' => null,
             ]);
 
         $this->getJson('/api/v1/__test/by-secret/tenant-secret-2', $this->bearer())
             ->assertOk()
-            ->assertJson(['route_secret' => 'tenant-secret-1']);
+            ->assertJson(['route_secret' => null, 'groupId' => 1]);
+    }
+
+    #[Test]
+    public function a_form_encoded_secret_is_dropped_too(): void
+    {
+        $this->post('/api/v1/__test/echo', ['secret' => 'tenant-secret-2', 'groupId' => 2], $this->bearer())
+            ->assertOk()
+            ->assertJson(['body_secret' => null, 'groupId' => 1]);
+    }
+
+    /** Finding S1: kể cả khi tắt xác thực để rollback khẩn cấp (ngoài production), secret không bao giờ tới được controller */
+    #[Test]
+    public function client_secret_is_dropped_even_when_enforcement_is_off(): void
+    {
+        config(['cti_auth.enforce' => false]);
+
+        $this->postJson('/api/v1/__test/echo?secret=tenant-secret-1', ['secret' => 'tenant-secret-1'], ['X-Secret' => 'tenant-secret-1'])
+            ->assertOk()
+            ->assertJson(['body_secret' => null, 'query_secret' => null, 'header_secret' => null]);
+        $this->getJson('/api/v1/__test/by-secret/tenant-secret-1')->assertOk()->assertJson(['route_secret' => null]);
+    }
+
+    /** Middleware chỉ hỏi tenant còn tồn tại không, không đọc và không lưu đệm khoá của tenant */
+    #[Test]
+    public function the_tenant_secret_is_not_needed_and_not_cached(): void
+    {
+        DB::table('groups')->where('id', 1)->update(['secret' => null]);
+
+        $this->postJson('/api/v1/__test/echo', [], $this->bearer())->assertOk()->assertJson(['groupId' => 1]);
+
+        $this->assertNull(cache()->get('cti_auth:group_secret:1'));
     }
 
     #[Test]

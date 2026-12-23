@@ -1,5 +1,10 @@
 <?php
 
+$allowedOrigins = array_values(array_filter(array_map(
+    static fn (string $origin): string => rtrim(trim($origin), '/'),
+    explode(',', (string) env('CORS_ALLOWED_ORIGINS', ''))
+)));
+
 return [
 
     /*
@@ -19,7 +24,9 @@ return [
 
     'allowed_methods' => ['*'],
 
-    'allowed_origins' => array_values(array_filter(array_map('trim', explode(',', (string) env('CORS_ALLOWED_ORIGINS', '*'))))),
+    // Finding N14: origin được gọi API từ trình duyệt là domain của iframe app Freshdesk (F12 > Network > Origin), không phải domain
+    // Freshdesk của tenant. Chưa khai báo thì vẫn mở (*) vì chặn hết sẽ làm app ngừng hoạt động; production ghi cảnh báo (CorsExposure)
+    'allowed_origins' => $allowedOrigins ?: ['*'],
 
     'allowed_origins_patterns' => [],
 

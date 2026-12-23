@@ -20,7 +20,6 @@ trait HistoryEndpointFixture
 
     protected function setUpHistoryFixture(): void
     {
-        $this->registerSqliteMd5();
         $this->createMitekTables();
         $this->createLoginTables();
         $this->seedTenantAndAgent('cti_admin');
@@ -60,16 +59,6 @@ trait HistoryEndpointFixture
             $t->integer('billsec')->default(0);
             $t->integer('duration')->default(0);
         });
-    }
-
-    private function registerSqliteMd5(): void
-    {
-        $pdo = DB::connection()->getPdo();
-        if ($pdo instanceof \Pdo\Sqlite) {
-            $pdo->createFunction('md5', 'md5', 1);
-        } elseif (method_exists($pdo, 'sqliteCreateFunction')) {
-            $pdo->sqliteCreateFunction('md5', 'md5', 1);
-        }
     }
 
     /**

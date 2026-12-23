@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\MitekNative;
 
 use App\Models\UserCtiLog;
+use App\Services\CtiAuth\CurrentTenant;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -34,7 +35,7 @@ final class LoginConfigService
             return $this->error('Tài khoản đã bị khóa, vui lòng liên hệ quản trị viên');
         }
 
-        $group = \App\Services\MitekNative\SharedTables::table('groups')->select('secret', 'connector_server', 'mifone_config')->where('id', $config->groupId)->first();
+        $group = \App\Services\MitekNative\SharedTables::table('groups')->select('connector_server', 'mifone_config')->where('id', $config->groupId)->first();
         $hotline = \App\Services\MitekNative\SharedTables::table('group_hotline')->selectRaw('queue_config, extensions, queues')->where('groupId', $config->groupId)->first();
 
         // Lỗi cấu hình SIP không được chặn đăng nhập CTI: Agent vẫn vào được app (kể cả màn quản trị), chỉ Softphone báo thiếu cấu hình
@@ -69,7 +70,8 @@ final class LoginConfigService
                 'queue_config' => $hotline->queue_config ?? null,
                 'groupId' => $config->groupId,
                 'agentid' => $config->extension.'0',
-                'secret' => $group->secret ?? null,
+                // Khoá tenant không được gửi ra client (finding S1); app chỉ cần trường này khác rỗng
+                'secret' => $group === null ? null : CurrentTenant::publicReference((int) $config->groupId),
                 'connector_server' => $group->connector_server ?? null,
                 'type' => $config->type,
                 'device' => $config->device,

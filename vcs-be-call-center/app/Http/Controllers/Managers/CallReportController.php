@@ -6,11 +6,11 @@ use App\Http\Controllers\Controller;
 use App\Http\Middleware\CtiAuth;
 use App\Models\FreshdeskConfig;
 use App\Models\FreshdeskGroup;
-use App\Models\Group;
 use App\Services\CallbackCaseStore;
 use App\Services\CallbackTracker;
 use App\Services\CallReportAggregator;
 use App\Services\CallReportService;
+use App\Services\CtiAuth\CurrentTenant;
 use App\Services\CtiAuth\OwnCallScope;
 use App\Services\ReportShifts;
 use App\Services\ReportTimeWindow;
@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Báo cáo cuộc gọi của tab Báo cáo (Full Page App)
  * #1 Tổng quan cuộc gọi, #2 Chi tiết cuộc gọi, #3 Hiệu suất Agent, #5 Hàng đợi & khung giờ, #6 Theo dõi xử lý cuộc gọi nhỡ
- * Endpoint: POST /api/v1/call-report/*  (xác thực tenant bắt buộc theo secret)
+ * Endpoint: POST /api/v1/call-report/*  (tenant lấy từ token CTI)
  */
 class CallReportController extends Controller
 {
@@ -38,13 +38,6 @@ class CallReportController extends Controller
     const GRANULARITIES = ['day', 'week', 'month'];
 
     const AGENT_METRICS = ['offered', 'answered', 'missed', 'canceled', 'other_answered', 'outbound', 'outbound_answered'];
-
-    private function resolveTenant(Request $request)
-    {
-        $secret = trim((string) ($request->header('X-Secret') ?: $request->input('secret')));
-
-        return $secret === '' ? null : Group::where('secret', $secret)->first();
-    }
 
     /**
      * Kỳ báo cáo [from, to] kèm khung giờ tùy chọn [time_from, time_to] lặp lại mỗi ngày
@@ -168,7 +161,7 @@ class CallReportController extends Controller
      */
     private function runReport(Request $request, $name, callable $build)
     {
-        $tenant = $this->resolveTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return $this->error(403, 'Tenant không hợp lệ');
         }
@@ -274,11 +267,11 @@ class CallReportController extends Controller
      * Danh sách chọn cho bộ lọc Agent / Máy nhánh của Lịch sử cuộc gọi và Tab Báo cáo (lấy động, không gán cứng)
      * Agent: toàn bộ Agent trong cấu hình Freshdesk của tenant + Agent từng có phiên làm việc (agent_status_logs)
      * Máy nhánh: máy nhánh đã gán cho Agent + máy nhánh từng dùng trong phiên làm việc
-     * Endpoint: POST /api/v1/calls/filter-options [secret] (quyền tab.history hoặc reports.view)
+     * Endpoint: POST /api/v1/calls/filter-options (quyền history.view_all hoặc reports.view; history.view_own chỉ thấy chính mình)
      */
     public function filterOptions(Request $request)
     {
-        $tenant = $this->resolveTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return $this->error(403, 'Tenant không hợp lệ');
         }
@@ -336,7 +329,7 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #1: số liệu theo ngày / tuần / tháng
-     * Endpoint: POST /api/v1/call-report/overview [secret, from, to, queue, group_id, granularity, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/overview [from, to, queue, group_id, granularity, page, per_page, export]
      */
     public function overview(Request $request)
     {
@@ -355,7 +348,7 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #2 (và drill-down của #1, #3, #5): bảng chiều gọi x kết quả + danh sách cuộc gọi theo bộ lọc
-     * Endpoint: POST /api/v1/call-report/calls [secret, from, to, queue, group_id, direction, result_group, result, date, hour, shift, fd_user_id, agent_metric, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/calls [from, to, queue, group_id, direction, result_group, result, date, hour, shift, fd_user_id, agent_metric, page, per_page, export]
      * shift: thứ tự ca trực (drill-down ô Ngày x Ca của #5), đi cùng date là ngày bắt đầu ca
      */
     public function calls(Request $request)
@@ -363,7 +356,7 @@ class CallReportController extends Controller
         $shiftOrder = (string) $request->input('shift');
         $shift = null;
         if (ctype_digit($shiftOrder)) {
-            $tenant = $this->resolveTenant($request);
+            $tenant = CurrentTenant::group();
             $shift = $tenant ? ReportShifts::find(ReportShifts::load($tenant->id), (int) $shiftOrder) : null;
             if ($tenant && $shift === null) {
                 return $this->error(400, 'Ca trực không tồn tại');
@@ -384,11 +377,11 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #2 - Chi tiết một cuộc gọi: lịch sử phân phối (queue_log), các leg / chuyển máy (cdr), ghi âm và Ticket
-     * Endpoint: POST /api/v1/call-report/call-detail [secret, call_id, attempts_page, legs_page, events_page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/call-detail [call_id, attempts_page, legs_page, events_page, per_page, export]
      */
     public function callDetail(Request $request)
     {
-        $tenant = $this->resolveTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return $this->error(403, 'Tenant không hợp lệ');
         }
@@ -440,7 +433,7 @@ class CallReportController extends Controller
     /**
      * Báo cáo #3 - Tổng quan: mỗi dòng là một Agent, kèm dòng tổng hợp theo Nhóm và toàn bộ
      * Dòng tổng theo nhóm và toàn bộ tính trên tất cả Agent, không phụ thuộc trang đang xem
-     * Endpoint: POST /api/v1/call-report/agents [secret, from, to, queue, group_id, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/agents [from, to, queue, group_id, page, per_page, export]
      */
     public function agents(Request $request)
     {
@@ -476,7 +469,7 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #3 - Chi tiết: một Agent theo từng ngày
-     * Endpoint: POST /api/v1/call-report/agent-daily [secret, from, to, queue, fd_user_id, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/agent-daily [from, to, queue, fd_user_id, page, per_page, export]
      */
     public function agentDaily(Request $request)
     {
@@ -495,7 +488,7 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #5 - Tổng quan: mỗi dòng là một hàng đợi
-     * Endpoint: POST /api/v1/call-report/queues [secret, from, to, group_id, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/queues [from, to, group_id, page, per_page, export]
      */
     public function queues(Request $request)
     {
@@ -509,7 +502,7 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #5 - Chi tiết: một hàng đợi theo ngày x ca trực (ca của tenant, tab Máy nhánh & Phân quyền > Ca trực)
-     * Endpoint: POST /api/v1/call-report/queue-slots [secret, from, to, queue, group_id, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/queue-slots [from, to, queue, group_id, page, per_page, export]
      */
     public function queueSlots(Request $request)
     {
@@ -517,7 +510,7 @@ class CallReportController extends Controller
         if ($queue === '' || $queue === 'all' || strlen($queue) > 64) {
             return $this->error(400, 'Hàng đợi không hợp lệ');
         }
-        $tenant = $this->resolveTenant($request);
+        $tenant = CurrentTenant::group();
         $shifts = $tenant ? ReportShifts::load($tenant->id) : [];
         if ($tenant && empty($shifts)) {
             return $this->error(400, 'Chưa cấu hình ca trực: vào Máy nhánh & Phân quyền > Ca trực để khai báo');
@@ -548,14 +541,14 @@ class CallReportController extends Controller
 
     /**
      * Báo cáo #6: theo dõi xử lý cuộc gọi nhỡ (đọc bảng callback_cases do lệnh calls:sync-callback-cases cập nhật)
-     * Endpoint: POST /api/v1/call-report/callbacks [secret, from, to, queue, agent_id, ext_filter, owner_id, status, section, case_id, page, per_page, export]
+     * Endpoint: POST /api/v1/call-report/callbacks [from, to, queue, agent_id, ext_filter, owner_id, status, section, case_id, page, per_page, export]
      * Kỳ báo cáo gồm trường hợp phát sinh trong kỳ và trường hợp tồn từ trước kỳ còn mở lúc đầu kỳ (is_backlog)
      * section = "summary": số trường hợp theo trạng thái và theo Agent phụ trách; section = "history": một trường hợp (case_id) kèm lịch sử liên hệ đã phân trang;
      * không truyền section: phân trang danh sách trường hợp
      */
     public function callbacks(Request $request)
     {
-        $tenant = $this->resolveTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return $this->error(403, 'Tenant không hợp lệ');
         }

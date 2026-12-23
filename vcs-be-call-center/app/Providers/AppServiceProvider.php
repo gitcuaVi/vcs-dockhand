@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Services\CorsExposure;
 use App\Services\Mibe\MictiClient;
 use App\Services\PbxAdmin\TenantConnectorPolicy;
 use App\Services\RecordingLinkSecret;
@@ -21,6 +22,15 @@ class AppServiceProvider extends ServiceProvider
     {
         $this->warnIfRecordingLinkSecretMissing();
         $this->warnIfTenantConnectorsMalformed();
+        $this->remindIfCorsOpenToAll();
+    }
+
+    /** Production cho mọi website gọi API thì nhắc trong log; lệnh nền (cti-scheduler) không phục vụ trình duyệt nên bỏ qua */
+    private function remindIfCorsOpenToAll(): void
+    {
+        if ($this->app->isProduction() && ! $this->app->runningInConsole() && CorsExposure::isOpenToAll()) {
+            CorsExposure::remindOncePerDay();
+        }
     }
 
     /** CTI_TENANT_CONNECTORS sai cú pháp thì ghi log ngay lúc khởi động (mục sai bị bỏ qua, tenant đó chỉ có connector đang dùng) */

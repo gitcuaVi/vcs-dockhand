@@ -94,6 +94,9 @@ services:
       CTI_BOOTSTRAP_ADMIN_EMAILS: ${CTI_BOOTSTRAP_ADMIN_EMAILS:-}
       CTI_TENANT_NAME: ${CTI_TENANT_NAME:-}
       CTI_FRESHDESK_CUSTOM_DOMAINS: ${CTI_FRESHDESK_CUSTOM_DOMAINS:-}
+      # Finding N14: website được gọi API từ trình duyệt = domain iframe của app Freshdesk (F12 > Network > Origin), KHÔNG phải domain Freshdesk.
+      # Để trống = mọi website (log nhắc mỗi ngày một lần). Khai sai thì app không gọi được API
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       CTI_RECORDING_HOSTS: ${CTI_RECORDING_HOSTS:-}
       # Rào chặn khẩn (finding N1): true = host recording_url do Admin tenant nhập cũng được phép tải ghi âm (hành vi cũ)
       CTI_RECORDING_TENANT_HOST: ${CTI_RECORDING_TENANT_HOST:-false}

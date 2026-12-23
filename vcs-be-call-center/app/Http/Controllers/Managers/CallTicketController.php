@@ -11,7 +11,6 @@ use App\Models\CtiUserRole;
 use App\Models\CustomerBlacklist;
 use App\Models\FreshdeskConfig;
 use App\Services\CtiAuth\BootstrapAdmin;
-use App\Services\CtiAuth\CtiAuthConfig;
 use App\Services\CtiAuth\CtiPermissions;
 use App\Services\CtiAuth\CurrentTenant;
 use App\Services\CtiAuth\OwnCallScope;
@@ -91,25 +90,6 @@ class CallTicketController extends Controller
     private const AMBIGUOUS_CALL = 'Có nhiều cuộc gọi cùng lúc nên chưa xác định được đúng cuộc gọi. Vui lòng gán Ticket ở tab Lịch sử cuộc gọi.';
 
     /**
-     * Tenant của yêu cầu, lấy từ access token CTI đã được middleware xác thực (finding N4).
-     * Không xác định được thì trả null để nơi gọi từ chối, không bao giờ lấy tạm tenant khác.
-     * Secret chỉ được nhận khi tắt xác thực để rollback khẩn cấp (CTI_AUTH_ENFORCE=false, không có tác dụng ở production).
-     */
-    protected function authenticateTenant(Request $request): ?Group
-    {
-        $tenantId = CurrentTenant::fromToken();
-        if ($tenantId !== null) {
-            return Group::find($tenantId);
-        }
-        if (CtiAuthConfig::isEnforced()) {
-            return null;
-        }
-        $secret = $request->header('X-Secret') ?: $request->input('secret');
-
-        return empty($secret) ? null : Group::where('secret', $secret)->first();
-    }
-
-    /**
      * Lấy thông tin xác thực Freshdesk (Domain & API Key).
      * Finding T10: chỉ lấy domain và API key từ cấu hình của tenant trong CSDL (groups.config). Domain / key client gửi lên
      * không bao giờ được dùng để gọi Freshdesk (không để client chỉ đường gửi API key của tenant sang domain khác);
@@ -125,7 +105,7 @@ class CallTicketController extends Controller
         $dbKey = null;
 
         try {
-            $tenant = $tenantId !== null ? Group::find($tenantId) : ($request ? $this->authenticateTenant($request) : null);
+            $tenant = $tenantId !== null ? Group::find($tenantId) : ($request ? CurrentTenant::group() : null);
             if ($tenant && ! empty($tenant->config)) {
                 $cfg = json_decode($tenant->config, true);
                 if (is_array($cfg)) {
@@ -419,7 +399,7 @@ class CallTicketController extends Controller
 
         // Tự động xử lý và tạo Ticket 100% ở Backend cho các cuộc gọi nhỡ Inbound chưa có vé
         $missedCalls = $request->input('missed_calls', []);
-        $missedTenantId = ! empty($missedCalls) && is_array($missedCalls) ? $this->authenticateTenant($request)?->id : null;
+        $missedTenantId = ! empty($missedCalls) && is_array($missedCalls) ? CurrentTenant::group()?->id : null;
         if ($missedTenantId !== null) {
             // Sắp xếp các cuộc gọi nhỡ theo thứ tự thời gian tăng dần (cũ đến mới)
             usort($missedCalls, function ($a, $b) {
@@ -622,7 +602,7 @@ class CallTicketController extends Controller
             $callStartTime = (int) $request->input('call_start_time', time());
 
             if (! empty($customerPhone)) {
-                $resolveResult = $this->resolveCanonicalCdrSession($customerPhone, $agentExt, $callStartTime, $request);
+                $resolveResult = $this->resolveCanonicalCdrSession($customerPhone, $agentExt, $callStartTime);
                 if ($resolveResult['status'] === 'resolved') {
                     $uniqueId = (string) $resolveResult['canonical_id'];
                     $resolvedRecordingUrl = $resolveResult['recording_url'] ?? null;
@@ -922,8 +902,7 @@ class CallTicketController extends Controller
             $resolveResult = $this->resolveCanonicalCdrSession(
                 $customerPhone,
                 trim((string) $request->input('agent_extension')),
-                $callStartTime,
-                $request
+                $callStartTime
             );
 
             if ($resolveResult['status'] === 'resolved') {
@@ -1495,14 +1474,19 @@ class CallTicketController extends Controller
 
     /**
      * Tài khoản có được gán / tạo / gỡ Ticket trên cuộc gọi này không (finding T11).
-     * Người có quyền xem Lịch sử (Admin, Supervisor) thao tác được mọi cuộc gọi của tenant; Agent chỉ trên cuộc gọi có chặng
-     * với máy nhánh của chính mình (kể cả máy được mời hội nghị / chuyển). Chưa có CDR (cuộc gọi đang diễn ra) thì không
-     * có gì để đối chiếu và cho qua, trừ khi liên kết đã ghi máy nhánh khác. Không có token (lệnh nền): không kiểm tra.
+     * Người có đủ history.view_all và history.manage_ticket (tab.history gồm cả hai: Admin, Supervisor) thao tác được mọi cuộc gọi
+     * của tenant; người khác chỉ trên cuộc gọi có chặng với máy nhánh của chính mình (kể cả máy được mời hội nghị / chuyển).
+     * Chưa có CDR (cuộc gọi đang diễn ra) thì không có gì để đối chiếu và cho qua, trừ khi liên kết đã ghi máy nhánh khác.
+     * Không có token (lệnh nền): không kiểm tra.
      */
     private function canManageCall(Request $request, string $uniqueId, ?string $recordedExtension = null): bool
     {
         $claims = (array) $request->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
-        if (! isset($claims['sub']) || $this->hasPermission($claims, 'tab.history')) {
+        if (! isset($claims['sub'])) {
+            return true;
+        }
+        $granted = OwnCallScope::granted($claims);
+        if (CtiPermissions::allows($granted, CtiPermissions::HISTORY_VIEW_ALL) && CtiPermissions::allows($granted, CtiPermissions::HISTORY_MANAGE_TICKET)) {
             return true;
         }
 
@@ -1679,7 +1663,7 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Tài khoản chỉ được nghe ghi âm cuộc gọi của mình (không có tab.history / reports.view, chỉ history.view_own).
+     * Tài khoản chỉ được nghe ghi âm cuộc gọi của mình (không có history.view_all / reports.view, chỉ history.view_own).
      */
     private function isOwnOnlyRecordingAccess(): bool
     {
@@ -2165,7 +2149,7 @@ class CallTicketController extends Controller
      * TẦNG 3: Khớp nối phiên CDR duy nhất khi Gateway không kịp trả mã thật
      * Điều kiện nghiêm ngặt: Outbound, đúng số chuẩn hóa, đúng máy nhánh, thời điểm bắt đầu, ANSWERED, billsec > 0, có recordingfile
      */
-    private function resolveCanonicalCdrSession($customerPhone, $agentExt, $callStartTime, Request $request)
+    private function resolveCanonicalCdrSession($customerPhone, $agentExt, $callStartTime)
     {
         $windowSeconds = (int) config('app.cdr_resolve_window', 180);
         $start = date('Y-m-d H:i:s', $callStartTime - 30);
@@ -2180,7 +2164,7 @@ class CallTicketController extends Controller
             '84'.ltrim($cleanDigits, '0'),
         ]));
 
-        $group = $this->authenticateTenant($request);
+        $group = CurrentTenant::group();
         $conn = (! empty($group) && ! empty($group->connector_server)) ? $group->connector_server : 'voice_server_1';
 
         $queryCdr = function ($connectionName) use ($start, $end, $phoneVariants, $cleanDigits, $agentExt) {
@@ -2968,7 +2952,7 @@ class CallTicketController extends Controller
             return response(['code' => 406, 'message' => self::INVALID_REQUEST], 406);
         }
 
-        $tenant = $this->authenticateTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return response(['code' => 401, 'message' => self::SESSION_INVALID], 401);
         }
@@ -2990,7 +2974,7 @@ class CallTicketController extends Controller
         if (empty($url)) {
             return response()->json(['code' => 400, 'message' => self::INVALID_REQUEST], 400);
         }
-        if (! $this->isAllowedRecordingSource($request, $url)) {
+        if (! $this->isAllowedRecordingSource($url)) {
             return response()->json(['code' => 403, 'message' => self::RECORDING_UNAVAILABLE], 403);
         }
 
@@ -3061,7 +3045,7 @@ class CallTicketController extends Controller
      * Chống SSRF (finding N1): chỉ tải file ghi âm từ host do người vận hành đặt: APP_URL, RECORDING_URL, CTI_RECORDING_HOSTS.
      * Ô "Máy chủ ghi âm" Admin tenant nhập không còn mở thêm host (bật CTI_RECORDING_TENANT_HOST=true để quay về hành vi cũ).
      */
-    private function isAllowedRecordingSource(Request $request, $url)
+    private function isAllowedRecordingSource($url)
     {
         $scheme = strtolower((string) parse_url($url, PHP_URL_SCHEME));
         $host = strtolower((string) parse_url($url, PHP_URL_HOST));
@@ -3069,17 +3053,17 @@ class CallTicketController extends Controller
             return false;
         }
 
-        return in_array($host, $this->allowedRecordingHosts($request), true);
+        return in_array($host, $this->allowedRecordingHosts(), true);
     }
 
-    private function allowedRecordingHosts(Request $request)
+    private function allowedRecordingHosts()
     {
         $hosts = (array) config('cti_auth.recording_hosts', []);
         $hosts[] = parse_url((string) config('app.url'), PHP_URL_HOST);
         $hosts[] = parse_url((string) config('app.recording_url'), PHP_URL_HOST);
         $hosts[] = app(RecordingStorage::class)->publicHost();
         if (config('cti_auth.recording_tenant_host')) {
-            $tenant = $this->authenticateTenant($request);
+            $tenant = CurrentTenant::group();
             if ($tenant && ! empty($tenant->recording_url)) {
                 $hosts[] = parse_url((string) $tenant->recording_url, PHP_URL_HOST);
             }
@@ -4467,7 +4451,7 @@ class CallTicketController extends Controller
      */
     public function recordFlowAction(Request $request)
     {
-        $tenant = $this->authenticateTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return response()->json([
                 'code' => 401,
@@ -4569,7 +4553,7 @@ class CallTicketController extends Controller
      */
     public function checkWrapup(Request $request)
     {
-        $tenant = $this->authenticateTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return response()->json([
                 'code' => 401,
@@ -4752,7 +4736,7 @@ class CallTicketController extends Controller
      */
     public function resolveContextAction(Request $request)
     {
-        $tenant = $this->authenticateTenant($request);
+        $tenant = CurrentTenant::group();
         if (! $tenant) {
             return response()->json([
                 'code' => 401,
@@ -4819,7 +4803,7 @@ class CallTicketController extends Controller
         }
 
         try {
-            if (! $this->authenticateTenant($request)) {
+            if (! CurrentTenant::group()) {
                 return response()->json(['code' => 401, 'status' => 'error', 'message' => self::SESSION_INVALID], 401);
             }
 
@@ -5208,14 +5192,7 @@ class CallTicketController extends Controller
     public function getLiveWallboardMetadata(Request $request)
     {
         try {
-            $secret = $request->input('secret') ?: $request->header('X-Secret');
-            $group = null;
-            if (! empty($secret)) {
-                $group = Group::whereRaw('md5(groups.secret) = ? or groups.secret = ?', [$secret, $secret])->first();
-            }
-            if (! $group) {
-                $group = $this->authenticateTenant($request);
-            }
+            $group = CurrentTenant::group();
             if (! $group) {
                 return response()->json([
                     'code' => 400,
@@ -5810,7 +5787,7 @@ class CallTicketController extends Controller
     public function updateAlertRanges(Request $request)
     {
         try {
-            $group = $this->authenticateTenant($request);
+            $group = CurrentTenant::group();
             if (! $group) {
                 return response()->json([
                     'code' => 400,
@@ -5999,14 +5976,7 @@ class CallTicketController extends Controller
     public function getCallLogsMetadata(Request $request)
     {
         try {
-            $secret = $request->input('secret') ?: $request->header('X-Secret');
-            $group = null;
-            if (! empty($secret)) {
-                $group = Group::whereRaw('md5(groups.secret) = ? or groups.secret = ?', [$secret, $secret])->first();
-            }
-            if (! $group) {
-                $group = $this->authenticateTenant($request);
-            }
+            $group = CurrentTenant::group();
             if (! $group) {
                 return response()->json([
                     'code' => 400,
@@ -6050,7 +6020,7 @@ class CallTicketController extends Controller
                 $readStartDate = date('Y-m-d H:i:s', $startBoundTs - $edgeSpan);
                 $queryEndDate = date('Y-m-d H:i:s', max((int) strtotime((string) $queryEndDate), $endBoundTs) + $edgeSpan);
             }
-            // history.view_own (finding T11): tài khoản không có tab.history chỉ xem cuộc gọi của chính Agent của token.
+            // history.view_own (finding T11): tài khoản không có history.view_all chỉ xem cuộc gọi của chính Agent của token.
             // "Của Agent" tính theo phiên Hotdesk (agent_status_logs): chặng ở máy nhánh mà Agent đang giữ vào lúc gọi, nên Agent
             // dùng nhiều máy nhánh vẫn thấy đủ, và cuộc gọi của Agent khác trên máy nhánh này lúc khác không lẫn vào.
             // Agent lấy từ token; máy nhánh / Agent / cột lọc client gửi bị thay hết, không tin giá trị client.
@@ -7086,20 +7056,12 @@ class CallTicketController extends Controller
     /**
      * Lấy toàn bộ danh mục hàng đợi thực tế từ FreePBX và trạng thái tham gia (membership) của máy nhánh từ Asterisk AMI
      *
-     * @param  Request  $request  [secret, extension]
+     * @param  Request  $request  [extension]
      * @return JsonResponse
      */
     public function getRuntimeQueues(Request $request)
     {
-        if (empty($request->secret)) {
-            return response()->json(['code' => 400, 'message' => self::SESSION_INVALID], 200);
-        }
-
-        $secret = $request->secret;
-        $group = Group::whereRaw('md5(groups.secret) = ? or groups.secret = ?', [$secret, $secret])->first();
-        if (! $group) {
-            $group = $this->authenticateTenant($request);
-        }
+        $group = CurrentTenant::group();
         if (! $group) {
             return response()->json(['code' => 400, 'message' => self::SESSION_INVALID], 200);
         }
@@ -7260,19 +7222,12 @@ class CallTicketController extends Controller
      * Danh sách Agent đang online trong các hàng đợi nghiệp vụ để chọn khi chuyển máy / hội nghị
      * Endpoint: POST /api/v1/calls/transfer-agents
      *
-     * @param  Request  $request  [secret, extension (máy của người đang chuyển, bị loại khỏi danh sách)]
+     * @param  Request  $request  [extension (máy của người đang chuyển, bị loại khỏi danh sách)]
      * @return JsonResponse
      */
     public function getTransferAgents(Request $request)
     {
-        $secret = trim((string) $request->input('secret'));
-        if ($secret === '') {
-            return response()->json(['code' => 400, 'message' => self::SESSION_INVALID], 200);
-        }
-        $group = Group::whereRaw('md5(groups.secret) = ? or groups.secret = ?', [$secret, $secret])->first();
-        if (! $group) {
-            $group = $this->authenticateTenant($request);
-        }
+        $group = CurrentTenant::group();
         if (! $group) {
             return response()->json(['code' => 400, 'message' => self::SESSION_INVALID], 200);
         }
@@ -7458,18 +7413,18 @@ class CallTicketController extends Controller
     const SOFTPHONE_OWNER_STALE_SECONDS = 150;
 
     /**
-     * Xác thực tenant bắt buộc theo secret (không fallback tenant mặc định) và kiểm tra Agent thuộc tenant
+     * Tenant của token (không có thì từ chối) và kiểm tra Agent thuộc tenant đó
      *
      * @param  string  $fdUserId
      * @return array [Group|null, string|null] - [tenant, thông báo lỗi]
      */
-    private function resolveAgentTenant(Request $request, $fdUserId)
+    private function resolveAgentTenant($fdUserId)
     {
         if ($fdUserId === '') {
-            return [null, 'secret hoặc fd_user_id không hợp lệ'];
+            return [null, 'fd_user_id không hợp lệ'];
         }
 
-        $group = $this->resolveTenantStrict($request);
+        $group = CurrentTenant::group();
         if (! $group) {
             return [null, self::SESSION_INVALID];
         }
@@ -7480,18 +7435,6 @@ class CallTicketController extends Controller
         }
 
         return [$group, null];
-    }
-
-    /**
-     * Xác thực tenant bắt buộc theo secret, không fallback tenant mặc định
-     *
-     * @return Group|null
-     */
-    private function resolveTenantStrict(Request $request)
-    {
-        $secret = trim((string) ($request->header('X-Secret') ?: $request->input('secret')));
-
-        return $secret === '' ? null : Group::where('secret', $secret)->first();
     }
 
     /**
@@ -7539,12 +7482,11 @@ class CallTicketController extends Controller
      * Danh mục lý do tạm nghỉ của tenant kèm tên hiển thị (dùng chung cho Softphone, Giám sát, Quản trị)
      * Endpoint: POST /api/v1/agent-status/reasons
      *
-     * @param  Request  $request  [secret]
      * @return JsonResponse
      */
-    public function getAuxReasons(Request $request)
+    public function getAuxReasons()
     {
-        $group = $this->resolveTenantStrict($request);
+        $group = CurrentTenant::group();
         if (! $group) {
             return response()->json(['code' => 403, 'message' => self::SESSION_INVALID], 403);
         }
@@ -7572,13 +7514,13 @@ class CallTicketController extends Controller
      * Lưu tên hiển thị lý do tạm nghỉ (tên rỗng = xóa, hiển thị nguyên mã); chỉ quản trị CTI
      * Endpoint: POST /api/v1/agent-status/reasons/labels
      *
-     * @param  Request  $request  [secret, fd_user_id, labels[{reason_code, display_name}]]
+     * @param  Request  $request  [fd_user_id, labels[{reason_code, display_name}]]
      * @return JsonResponse
      */
     public function saveAuxReasonLabels(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -7630,13 +7572,13 @@ class CallTicketController extends Controller
      * Ghi lịch sử biến động trạng thái Agent (CTI Softphone gọi mỗi khi trạng thái thay đổi)
      * Endpoint: POST /api/v1/agent-status/log
      *
-     * @param  Request  $request  [secret, fd_user_id, agent_name, extension, hotdesk_session_key, status, reason_name, reason_note, call_id, occurred_at]
+     * @param  Request  $request  [fd_user_id, agent_name, extension, hotdesk_session_key, status, reason_name, reason_note, call_id, occurred_at]
      * @return JsonResponse
      */
     public function logAgentStatus(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -7792,13 +7734,13 @@ class CallTicketController extends Controller
      * previous_session_key: mã cũ của chính nơi này khi nó tự đổi mã phiên; khớp mã đang giữ thì chuyển quyền ngay.
      * Endpoint: POST /api/v1/agent-status/session-check
      *
-     * @param  Request  $request  [secret, fd_user_id, hotdesk_session_key, claim, busy, peek, previous_session_key]
+     * @param  Request  $request  [fd_user_id, hotdesk_session_key, claim, busy, peek, previous_session_key]
      * @return JsonResponse
      */
     public function checkSoftphoneSession(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -7932,13 +7874,13 @@ class CallTicketController extends Controller
      * (thay cho pauseQueuev2 của micti vốn gán cứng lý do 'ACW')
      * Endpoint: POST /api/v1/agent-status/queue-pause
      *
-     * @param  Request  $request  [secret, fd_user_id, extension, queues[], paused, reason]
+     * @param  Request  $request  [fd_user_id, extension, queues[], paused, reason]
      * @return JsonResponse
      */
     public function queuePauseAgent(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -8003,13 +7945,13 @@ class CallTicketController extends Controller
      * Danh sách nội dung lý do OTHER Agent đã nhập trước đó (chỉ trả cho chính Agent đó - comment #2)
      * Endpoint: POST /api/v1/agent-status/other-notes
      *
-     * @param  Request  $request  [secret, fd_user_id]
+     * @param  Request  $request  [fd_user_id]
      * @return JsonResponse
      */
     public function getAgentOtherNotes(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -8119,12 +8061,12 @@ class CallTicketController extends Controller
      * Báo cáo #4 - Cấp 1: Tổng thời gian theo trạng thái / lý do tạm nghỉ của từng Agent trong kỳ
      * Endpoint: POST /api/v1/agent-status/report-summary
      *
-     * @param  Request  $request  [secret, from, to, group_id, page, per_page, export]
+     * @param  Request  $request  [from, to, group_id, page, per_page, export]
      * @return JsonResponse
      */
     public function getAgentStatusReportSummary(Request $request)
     {
-        $group = $this->resolveTenantStrict($request);
+        $group = CurrentTenant::group();
         if (! $group) {
             return response()->json(['code' => 403, 'message' => self::SESSION_INVALID], 403);
         }
@@ -8245,13 +8187,13 @@ class CallTicketController extends Controller
      * Báo cáo #4 - Cấp Ngày: thời gian làm việc của một Agent theo từng ngày trong kỳ (giữa Tổng quan và Phiên)
      * Endpoint: POST /api/v1/agent-status/report-days
      *
-     * @param  Request  $request  [secret, fd_user_id, from, to, time_from, time_to, page, per_page, export]
+     * @param  Request  $request  [fd_user_id, from, to, time_from, time_to, page, per_page, export]
      * @return JsonResponse
      */
     public function getAgentStatusReportDays(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -8288,13 +8230,13 @@ class CallTicketController extends Controller
      * Báo cáo #4 - Cấp 2: Các phiên Hotdesk của một Agent trong kỳ, kèm thời gian theo trạng thái
      * Endpoint: POST /api/v1/agent-status/report-sessions
      *
-     * @param  Request  $request  [secret, fd_user_id, from, to, page, per_page, export]
+     * @param  Request  $request  [fd_user_id, from, to, page, per_page, export]
      * @return JsonResponse
      */
     public function getAgentStatusReportSessions(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }
@@ -8385,13 +8327,13 @@ class CallTicketController extends Controller
      * Báo cáo #4 - Cấp 3: Từng khoảng trạng thái trong một phiên Hotdesk của Agent
      * Endpoint: POST /api/v1/agent-status/report-intervals
      *
-     * @param  Request  $request  [secret, fd_user_id, hotdesk_session_key, page, per_page, export; khi lọc khung giờ: from, to, time_from, time_to]
+     * @param  Request  $request  [fd_user_id, hotdesk_session_key, page, per_page, export; khi lọc khung giờ: from, to, time_from, time_to]
      * @return JsonResponse
      */
     public function getAgentStatusReportIntervals(Request $request)
     {
         $fdUserId = trim((string) $request->input('fd_user_id'));
-        [$group, $authError] = $this->resolveAgentTenant($request, $fdUserId);
+        [$group, $authError] = $this->resolveAgentTenant($fdUserId);
         if (! $group) {
             return response()->json(['code' => 403, 'message' => $authError], 403);
         }

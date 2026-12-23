@@ -26,9 +26,9 @@ final class BlacklistService
     /**
      * @return array<string, mixed>
      */
-    public function list(string $secret): array
+    public function list(int $tenantId): array
     {
-        $group = $this->group($secret);
+        $group = $this->group($tenantId);
         if (is_array($group)) {
             return $group;
         }
@@ -41,9 +41,9 @@ final class BlacklistService
     /**
      * @return array<string, mixed>
      */
-    public function add(string $secret, string $rawPhone, string $rawReason): array
+    public function add(int $tenantId, string $rawPhone, string $rawReason): array
     {
-        $checked = $this->validate($secret, $rawPhone);
+        $checked = $this->validate($tenantId, $rawPhone);
         if (isset($checked['code'])) {
             return $checked;
         }
@@ -76,9 +76,9 @@ final class BlacklistService
     /**
      * @return array<string, mixed>
      */
-    public function remove(string $secret, string $rawPhone, string $rawReason): array
+    public function remove(int $tenantId, string $rawPhone, string $rawReason): array
     {
-        $checked = $this->validate($secret, $rawPhone);
+        $checked = $this->validate($tenantId, $rawPhone);
         if (isset($checked['code'])) {
             return $checked;
         }
@@ -126,11 +126,8 @@ final class BlacklistService
     /**
      * @return array<string, mixed>|array{0: object, 1: string}
      */
-    private function validate(string $secret, string $rawPhone): array
+    private function validate(int $tenantId, string $rawPhone): array
     {
-        if ($secret === '') {
-            return ['code' => 406, 'message' => 'api key not null'];
-        }
         if (trim($rawPhone) === '') {
             return ['code' => 406, 'message' => 'phone not null'];
         }
@@ -138,20 +135,18 @@ final class BlacklistService
         if ($phone === '') {
             return ['code' => 406, 'message' => 'phone invalid'];
         }
-        $group = $this->group($secret);
+        $group = $this->group($tenantId);
 
         return is_array($group) ? $group : [$group, $phone];
     }
 
     /**
+     * @param  int  $tenantId  tenant trong token CTI (0 = không có token). Câu lỗi giữ như mibe vì app hiển thị theo câu này
      * @return object|array<string, mixed>
      */
-    private function group(string $secret): object|array
+    private function group(int $tenantId): object|array
     {
-        if ($secret === '') {
-            return ['code' => 406, 'message' => 'api key not null'];
-        }
-        $group = \App\Services\MitekNative\SharedTables::table('groups')->select('id', 'connector_server')->where('secret', $secret)->first();
+        $group = \App\Services\MitekNative\SharedTables::table('groups')->select('id', 'connector_server')->where('id', $tenantId)->first();
         if ($group === null) {
             return ['code' => 406, 'message' => 'api key invalid'];
         }

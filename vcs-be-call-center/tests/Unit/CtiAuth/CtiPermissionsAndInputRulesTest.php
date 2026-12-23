@@ -31,6 +31,25 @@ final class CtiPermissionsAndInputRulesTest extends TestCase
         $this->assertFalse(CtiPermissions::allows(['tab.history'], ''));
     }
 
+    /** Finding T11 vòng 3: app tính tab.history gồm mọi quyền history.*, backend phải tính giống để vai trò cũ không phải cấp lại */
+    #[Test]
+    public function tab_history_includes_view_all_and_manage_ticket(): void
+    {
+        foreach (['history.view_all', 'history.manage_ticket'] as $permission) {
+            $this->assertTrue(CtiPermissions::allows(['tab.history'], $permission));
+            $this->assertTrue(CtiPermissions::allows([$permission], $permission));
+            $this->assertFalse(CtiPermissions::allows(['history.view_own', 'reports.view', 'tab.reports'], $permission));
+        }
+    }
+
+    #[Test]
+    public function view_all_and_manage_ticket_do_not_include_each_other_or_the_whole_tab(): void
+    {
+        $this->assertFalse(CtiPermissions::allows(['history.view_all'], 'history.manage_ticket'));
+        $this->assertFalse(CtiPermissions::allows(['history.manage_ticket'], 'history.view_all'));
+        $this->assertFalse(CtiPermissions::allows(['history.view_all', 'history.manage_ticket'], 'tab.history'));
+    }
+
     #[Test]
     public function rejects_sql_injection_in_extension_and_fake_freshdesk_domain(): void
     {

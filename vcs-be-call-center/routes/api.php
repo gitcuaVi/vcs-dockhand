@@ -93,10 +93,10 @@ Route::group(['prefix' => 'v1', 'namespace' => 'App\Http\Controllers\Managers', 
         Route::post('/create-ticket-and-assign', 'CallTicketController@createTicketAndAssign')->name('calls.create-ticket-and-assign');
         Route::get('/by-ticket/{ticketId}', 'CallTicketController@getCallsByTicket')->name('calls.by-ticket');
         Route::post('/handle-missed-call', 'CallTicketController@handleMissedCall')->name('calls.handle-missed-call')->middleware('cti.perm:tab.history');
-        // history.view_own: nghe / tải ghi âm của cuộc gọi của chính mình (controller kiểm từng cuộc, finding T11)
-        Route::get('/{call_uniqueid}/recording', 'CallTicketController@getCallRecording')->name('calls.get-recording')->middleware('cti.perm:tab.history|history.view_own|reports.view');
-        Route::get('/{call_uniqueid}/recording/download', 'CallTicketController@downloadCallRecording')->name('calls.download-call-recording')->middleware('cti.perm:tab.history|history.view_own|reports.view');
-        Route::get('/download-recording', 'CallTicketController@downloadRecording')->name('calls.download-recording')->middleware('cti.perm:tab.history|history.view_own|reports.view');
+        // history.view_own: nghe / tải ghi âm của cuộc gọi của chính mình (controller kiểm từng cuộc, finding T11). tab.history gồm sẵn history.view_all
+        Route::get('/{call_uniqueid}/recording', 'CallTicketController@getCallRecording')->name('calls.get-recording')->middleware('cti.perm:history.view_all|history.view_own|reports.view');
+        Route::get('/{call_uniqueid}/recording/download', 'CallTicketController@downloadCallRecording')->name('calls.download-call-recording')->middleware('cti.perm:history.view_all|history.view_own|reports.view');
+        Route::get('/download-recording', 'CallTicketController@downloadRecording')->name('calls.download-recording')->middleware('cti.perm:history.view_all|history.view_own|reports.view');
         Route::post('/supervisor-action', 'CallTicketController@supervisorAction')->name('calls.supervisor-action')->middleware('cti.perm:monitoring.view');
         Route::post('/conference-start', 'CallTicketController@startConferenceCall')->name('calls.conference-start');
         Route::post('/conference-end', 'CallTicketController@endConferenceCall')->name('calls.conference-end');
@@ -111,7 +111,7 @@ Route::group(['prefix' => 'v1', 'namespace' => 'App\Http\Controllers\Managers', 
         Route::post('/resolve-context', 'CallTicketController@resolveContextAction')->name('calls.resolve-context');
         Route::post('/resolve-live-call', 'LiveCallController@resolve')->name('calls.resolve-live-call');
         // Danh sách chọn Agent / Máy nhánh dùng chung cho Lịch sử cuộc gọi và Báo cáo hiệu suất
-        Route::post('/filter-options', 'CallReportController@filterOptions')->name('calls.filter-options')->middleware('cti.perm:tab.history|history.view_own|reports.view');
+        Route::post('/filter-options', 'CallReportController@filterOptions')->name('calls.filter-options')->middleware('cti.perm:history.view_all|history.view_own|reports.view');
         Route::post('/check-wrapup', 'CallTicketController@checkWrapup')->name('calls.check-wrapup');
         Route::post('/workforce-timeline', 'CallTicketController@getWorkforceTimeline')->name('calls.workforce-timeline')->middleware('cti.perm:reports.view');
         Route::get('/workforce-timeline', 'CallTicketController@getWorkforceTimeline')->middleware('cti.perm:reports.view');
@@ -133,7 +133,7 @@ Route::group(['prefix' => 'v1', 'namespace' => 'App\Http\Controllers\Managers', 
 
     // 5. Lịch sử cuộc gọi toàn diện & QA (Call History Server-side Metadata Aggregation)
     // history.view_own: chỉ cuộc gọi của máy nhánh đang gán cho chính tài khoản (controller ép lọc theo token, finding T11)
-    Route::group(['prefix' => 'history', 'middleware' => 'cti.perm:tab.history|history.view_own'], function () {
+    Route::group(['prefix' => 'history', 'middleware' => 'cti.perm:history.view_all|history.view_own'], function () {
         Route::post('/call-logs-metadata', 'CallTicketController@getCallLogsMetadata')->name('history.call-logs-metadata');
     });
 

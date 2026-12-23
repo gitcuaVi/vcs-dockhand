@@ -4,17 +4,17 @@ declare(strict_types=1);
 
 namespace Tests\Feature;
 
-use App\Http\Controllers\Managers\CallTicketController;
 use App\Http\Middleware\CtiAuth;
 use App\Models\CallFlowSession;
 use App\Services\CtiAuth\CtiAuthConfig;
-use Illuminate\Http\Request;
+use App\Services\CtiAuth\CurrentTenant;
 use App\Services\RecordingConverter;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\Support\CreatesMitekTables;
 use Tests\Support\FakesDatabaseLocks;
@@ -430,6 +430,98 @@ final class ReviewDh01RoundTwoFixesTest extends TestCase
         $this->assertNull(DB::table('call_ticket_associations')->where('call_uniqueid', '9999000019.1')->value('ticket_id'));
     }
 
+    // ---------- T11 (vòng 3): gán / tạo / gỡ Ticket trên cuộc của người khác cần history.view_all và history.manage_ticket ----------
+
+    /**
+     * Ma trận quyền riêng của tenant 1 cho Supervisor (không có tab.history)
+     *
+     * @param  array<int, string>  $permissions
+     * @return array<string, string>
+     */
+    private function supervisorWithPermissions(array $permissions): array
+    {
+        DB::table('cti_roles')->insert([
+            'tenant_id' => 1, 'role_code' => 'cti_supervisor', 'role_name' => 'Supervisor', 'permissions' => json_encode($permissions),
+        ]);
+
+        return $this->supervisorHeaders();
+    }
+
+    /**
+     * Gán, tạo rồi gỡ Ticket trên cuộc gọi của máy $extension; trả `status` của từng thao tác (gỡ thành công thì null)
+     *
+     * @param  array<string, string>  $headers
+     * @return array<string, string|null>
+     */
+    private function ticketActionsOnCallOf(string $extension, array $headers): array
+    {
+        $this->cdr('9999000020.1', ['src' => '0901234567', 'dst' => $extension, 'dstchannel' => "PJSIP/{$extension}-0020"]);
+        $this->linkedCall('9999000021.1', $extension);
+        $assign = $this->assignBody('9999000020.1');
+        $create = array_diff_key($assign, ['ticket_id' => '']) + ['subject' => 'Thu nghiem'];
+
+        return [
+            'assign' => $this->postJson('/api/v1/calls/assign-ticket', $assign, $headers)->json('status'),
+            'create' => $this->postJson('/api/v1/calls/create-ticket-and-assign', $create, $headers)->json('status'),
+            'unlink' => $this->postJson('/api/v1/calls/unlink-ticket', ['call_uniqueid' => '9999000021.1'], $headers)->json('status'),
+        ];
+    }
+
+    private function linkedTicketOf(string $callId): ?string
+    {
+        return DB::table('call_ticket_associations')->where('call_uniqueid', $callId)->value('ticket_id');
+    }
+
+    /** @return array<string, array{0: array<int, string>}> */
+    public static function permissionsThatCannotManageOthersTickets(): array
+    {
+        return [
+            'chỉ xem mọi cuộc' => [['history.view_all']],
+            'quản lý Ticket nhưng chỉ xem cuộc của mình' => [['history.view_own', 'history.manage_ticket']],
+            'xem báo cáo' => [['reports.view']],
+        ];
+    }
+
+    /** @param  array<int, string>  $permissions */
+    #[Test]
+    #[DataProvider('permissionsThatCannotManageOthersTickets')]
+    public function t11_tickets_of_another_agents_call_need_both_history_permissions(array $permissions): void
+    {
+        $statuses = $this->ticketActionsOnCallOf('2001', $this->supervisorWithPermissions($permissions));
+
+        $this->assertSame(['assign' => 'call_not_found', 'create' => 'call_not_found', 'unlink' => 'call_not_found'], $statuses);
+        $this->assertSame('123', $this->linkedTicketOf('9999000021.1'), 'Liên kết của Agent khác phải còn nguyên');
+    }
+
+    #[Test]
+    public function t11_losing_manage_ticket_still_leaves_own_calls_manageable(): void
+    {
+        $statuses = $this->ticketActionsOnCallOf('2000', $this->supervisorWithPermissions(['history.view_all']));
+
+        $this->assertNotContains('call_not_found', $statuses);
+        $this->assertNull($this->linkedTicketOf('9999000021.1'));
+    }
+
+    /** @return array<string, array{0: array<int, string>}> */
+    public static function permissionsThatManageEveryTicket(): array
+    {
+        return [
+            'hai quyền riêng, không có tab.history' => [['history.view_all', 'history.manage_ticket']],
+            'vai trò cũ chỉ có tab.history' => [['tab.history']],
+        ];
+    }
+
+    /** @param  array<int, string>  $permissions */
+    #[Test]
+    #[DataProvider('permissionsThatManageEveryTicket')]
+    public function t11_both_history_permissions_or_tab_history_manage_tickets_of_any_call(array $permissions): void
+    {
+        $statuses = $this->ticketActionsOnCallOf('2001', $this->supervisorWithPermissions($permissions));
+
+        $this->assertNotContains('call_not_found', $statuses);
+        $this->assertNull($this->linkedTicketOf('9999000021.1'));
+    }
+
     // ---------- T11: giám sát theo từng hành động (spy / whisper / barge), kế thừa từ tab.monitoring như FE ----------
 
     private const MONITORING_DENIED = 'Tài khoản không có quyền thực hiện thao tác giám sát này.';
@@ -564,26 +656,17 @@ final class ReviewDh01RoundTwoFixesTest extends TestCase
     // ---------- N4: tenant của request lấy từ token, không phải tenant đầu tiên ----------
 
     #[Test]
-    public function n4_authenticate_tenant_uses_tenant_of_token_instead_of_first_tenant(): void
+    public function n4_tenant_of_the_request_is_the_one_of_the_token_not_the_first_tenant(): void
     {
         $this->app['request']->attributes->set(CtiAuth::CLAIMS_ATTRIBUTE, ['gid' => 2]);
-        $request = Request::create('/api/v1/x', 'POST', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer token-bat-ky']);
-        $controller = app(CallTicketController::class);
 
-        $group = (new \ReflectionMethod($controller, 'authenticateTenant'))->invoke($controller, $request);
-
-        $this->assertSame(2, (int) $group->id);
+        $this->assertSame(2, (int) CurrentTenant::group()?->id);
     }
 
     #[Test]
-    public function n4_authenticate_tenant_does_not_fall_back_to_first_tenant_without_claims(): void
+    public function n4_without_claims_there_is_no_tenant(): void
     {
-        $request = Request::create('/api/v1/x', 'POST', [], [], [], ['HTTP_AUTHORIZATION' => 'Bearer token-bat-ky']);
-        $controller = app(CallTicketController::class);
-
-        $group = (new \ReflectionMethod($controller, 'authenticateTenant'))->invoke($controller, $request);
-
-        $this->assertNull($group);
+        $this->assertNull(CurrentTenant::group());
     }
 
     // ---------- A3 / N13: số hotline, số cố định, DID của tenant ----------

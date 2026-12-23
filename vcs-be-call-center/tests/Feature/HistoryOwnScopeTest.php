@@ -18,6 +18,7 @@ use Tests\TestCase;
  * Finding T11 / T2: quyền history.view_own cho Agent xem Lịch sử cuộc gọi của chính mình.
  * Máy nhánh lấy từ token (Agent A = máy 2000, Agent B = máy 2001); tham số lọc client gửi không được mở rộng phạm vi.
  * Quyền blacklist.manage tách khỏi tab.history: người chỉ có history.view_own không chặn / gỡ chặn số.
+ * Vòng 3: history.view_all xem được mọi cuộc gọi mà không cần tab.history (không kèm gán Ticket, không kèm chặn số).
  */
 final class HistoryOwnScopeTest extends TestCase
 {
@@ -255,6 +256,48 @@ final class HistoryOwnScopeTest extends TestCase
         $response = $this->historyAs('cti_admin', self::AGENT_A)->assertOk();
 
         $this->assertCount(2, (array) $response->json('data.calls'));
+    }
+
+    #[Test]
+    public function view_all_sees_every_call_and_every_filter_option_without_tab_history(): void
+    {
+        $this->grant('cti_supervisor', ['history.view_all']);
+
+        $calls = (array) $this->historyAs('cti_supervisor', self::AGENT_A)->assertOk()->json('data.calls');
+        $options = (array) $this->postJson('/api/v1/calls/filter-options', [], $this->headersFor('cti_supervisor', self::AGENT_A))->assertOk()->json('data');
+
+        $this->assertCount(2, $calls);
+        $this->assertCount(2, $options['agents']);
+        $this->assertEqualsCanonicalizing(['2000', '2001'], $options['extensions']);
+    }
+
+    #[Test]
+    public function view_all_is_not_refused_the_recording_of_another_agents_call(): void
+    {
+        $this->grant('cti_supervisor', ['history.view_all']);
+        $denials = 0;
+        Log::listen(static function ($event) use (&$denials): void {
+            if (str_contains((string) $event->message, 'history.view_own')) {
+                $denials++;
+            }
+        });
+
+        // Cuộc gọi không có file ghi âm nên trả 404; điều cần kiểm là không bị từ chối vì quyền hay vì "không phải cuộc của mình"
+        foreach (['/recording', '/recording/download'] as $suffix) {
+            $this->getJson('/api/v1/calls/'.self::CALL_B.$suffix, $this->headersFor('cti_supervisor', self::AGENT_A))->assertStatus(404);
+        }
+
+        $this->assertSame(0, $denials);
+    }
+
+    #[Test]
+    public function view_all_does_not_include_the_blacklist_or_missed_call_handling(): void
+    {
+        $this->grant('cti_supervisor', ['history.view_all', 'history.manage_ticket']);
+        $headers = $this->headersFor('cti_supervisor', self::AGENT_A);
+
+        $this->postJson('/api/v1/call/addBlacklist', ['phone' => '0900000009'], $headers)->assertStatus(403);
+        $this->postJson('/api/v1/calls/handle-missed-call', ['call_uniqueid' => self::CALL_A, 'customer_phone' => '0900000009'], $headers)->assertStatus(403);
     }
 
     #[Test]

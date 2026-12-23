@@ -10,7 +10,8 @@ use App\Models\FreshdeskConfig;
 /**
  * Phạm vi "chỉ cuộc gọi của mình" của tab Lịch sử (quyền history.view_own, finding T11).
  *
- * Tài khoản có quyền xem đầy đủ (tab.history, hoặc reports.view với báo cáo) thấy mọi cuộc gọi của tenant như trước.
+ * Tài khoản có quyền xem đầy đủ (history.view_all, tab.history đã gồm quyền này; hoặc reports.view với báo cáo) thấy mọi cuộc gọi
+ * của tenant.
  * Tài khoản chỉ có history.view_own bị ép về máy nhánh đang gán cho chính họ: máy nhánh lấy từ token (sub, gid),
  * không lấy từ tham số client gửi. Không có token (xác thực tắt, rollback) thì không giới hạn như trước.
  */
@@ -23,10 +24,10 @@ final class OwnCallScope
     public const PERM_BLACKLIST = 'blacklist.manage';
 
     /** Yêu cầu quyền cho các route Lịch sử: người xem đầy đủ hoặc người chỉ xem cuộc của mình */
-    public const HISTORY_ROUTE_SPEC = 'tab.history|'.self::PERM_VIEW_OWN;
+    public const HISTORY_ROUTE_SPEC = CtiPermissions::HISTORY_VIEW_ALL.'|'.self::PERM_VIEW_OWN;
 
     /** Quyền xem đầy đủ cuộc gọi và ghi âm của tenant */
-    public const FULL_RECORDING_SPEC = 'tab.history|reports.view';
+    public const FULL_RECORDING_SPEC = CtiPermissions::HISTORY_VIEW_ALL.'|reports.view';
 
     /**
      * @param  array<string, mixed>  $claims
@@ -45,7 +46,7 @@ final class OwnCallScope
      *
      * @param  array<string, mixed>  $claims
      */
-    public static function isOwnOnly(array $claims, string $fullAccessSpec = 'tab.history'): bool
+    public static function isOwnOnly(array $claims, string $fullAccessSpec = CtiPermissions::HISTORY_VIEW_ALL): bool
     {
         if (! isset($claims['sub'])) {
             return false;

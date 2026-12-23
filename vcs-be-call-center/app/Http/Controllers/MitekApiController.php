@@ -7,6 +7,7 @@ namespace App\Http\Controllers;
 use App\Http\Middleware\CtiAuth;
 use App\Models\CtiUserRole;
 use App\Services\CtiAuth\CtiPermissions;
+use App\Services\CtiAuth\CurrentTenant;
 use App\Services\MitekNative\BlacklistService;
 use App\Services\MitekNative\TenantDirectory;
 use Illuminate\Http\Request;
@@ -14,8 +15,8 @@ use Symfony\Component\HttpFoundation\Response;
 
 /**
  * API Mitek mà app còn dùng (tài liệu 37), giữ nguyên đường dẫn và định dạng phản hồi của mibe v1.0.4.
- * Chạy sau middleware `cti` (+ `cti.perm` nếu có): token đã xác minh, secret/groupId đã ghi đè theo tenant
- * trong token, api_key client gửi đã bị gỡ. Tự xử lý hoàn toàn, không gọi mibe.
+ * Chạy sau middleware `cti` (+ `cti.perm` nếu có): token đã xác minh, tenant lấy từ token; secret trong đường dẫn hay tham số
+ * (tên route cũ của mibe) và api_key client gửi đã bị gỡ. Tự xử lý hoàn toàn, không gọi mibe.
  */
 final class MitekApiController extends Controller
 {
@@ -32,17 +33,17 @@ final class MitekApiController extends Controller
     public function handle(Request $request): Response
     {
         $name = $this->routeName((string) $request->route()->defaults[self::PATH_DEFAULT]);
-        $secret = (string) $request->input('secret', '');
+        $tenantId = CurrentTenant::fromToken() ?? 0; // 0 = không có token (chỉ khi tắt xác thực ngoài production): không khớp tenant nào
 
         [$status, $body] = match ($name) {
-            'call/getextensions' => $this->directory->extensions($secret),
-            'getQueueBySecret' => [200, $this->directory->queues($secret)],
-            'getExtensionNameBySecret' => [200, $this->directory->extensionNames($secret)],
-            self::LIST_USERS => [200, $this->directory->freshdeskUsers((int) $request->input('groupId'))],
-            'groupBySecret' => $this->directory->groupInfo($secret, $this->ctiAccessToken($request)),
-            'call/getBlacklist' => [200, $this->blacklist->list($secret)],
-            'call/addBlacklist' => [200, $this->blacklist->add($secret, (string) $request->input('phone', ''), (string) $request->input('reason', ''))],
-            'call/removeBlacklist' => [200, $this->blacklist->remove($secret, (string) $request->input('phone', ''), (string) $request->input('reason', ''))],
+            'call/getextensions' => $this->directory->extensions($tenantId),
+            'getQueueBySecret' => [200, $this->directory->queues($tenantId)],
+            'getExtensionNameBySecret' => [200, $this->directory->extensionNames($tenantId)],
+            self::LIST_USERS => [200, $this->directory->freshdeskUsers($tenantId)],
+            'groupBySecret' => $this->directory->groupInfo($tenantId, $this->ctiAccessToken($request)),
+            'call/getBlacklist' => [200, $this->blacklist->list($tenantId)],
+            'call/addBlacklist' => [200, $this->blacklist->add($tenantId, (string) $request->input('phone', ''), (string) $request->input('reason', ''))],
+            'call/removeBlacklist' => [200, $this->blacklist->remove($tenantId, (string) $request->input('phone', ''), (string) $request->input('reason', ''))],
         };
 
         $json = (string) json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

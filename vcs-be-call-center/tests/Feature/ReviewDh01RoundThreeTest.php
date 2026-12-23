@@ -6,17 +6,17 @@ namespace Tests\Feature;
 
 use App\Http\Controllers\Managers\CallTicketController;
 use App\Http\Middleware\CtiAuth;
-use App\Models\Group;
 use App\Services\CtiAuth\CtiAuthConfig;
+use App\Services\CtiAuth\CurrentTenant;
 use App\Services\MissedCallTenantResolver;
 use App\Services\MissedTicketRetryTracker;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
@@ -97,13 +97,6 @@ final class ReviewDh01RoundThreeTest extends TestCase
         $this->app['request']->attributes->set(CtiAuth::CLAIMS_ATTRIBUTE, ['gid' => $tenantId]);
     }
 
-    /** @param array<string, mixed> $input */
-    private function authenticatedTenant(array $input = [], array $server = []): ?Group
-    {
-        return (new ReflectionMethod(CallTicketController::class, 'authenticateTenant'))
-            ->invoke($this->controller, Request::create('/api/v1/x', 'POST', $input, [], [], $server));
-    }
-
     private function tenantOf(string $callId): ?int
     {
         $value = DB::table('call_ticket_associations')->where('call_uniqueid', $callId)->value('tenant_id');
@@ -123,7 +116,7 @@ final class ReviewDh01RoundThreeTest extends TestCase
     {
         $this->actAsTokenOf(2);
 
-        $this->assertSame(2, (int) $this->authenticatedTenant()?->id);
+        $this->assertSame(2, (int) CurrentTenant::group()?->id);
     }
 
     /** @return array<string, array{0: array<string, mixed>, 1: array<string, string>}> */
@@ -131,22 +124,27 @@ final class ReviewDh01RoundThreeTest extends TestCase
     {
         return [
             'không gửi gì' => [[], []],
-            'chỉ có Bearer chưa xác thực' => [[], ['HTTP_AUTHORIZATION' => 'Bearer token-bat-ky']],
+            'chỉ có Bearer chưa xác thực' => [[], ['Authorization' => 'Bearer token-bat-ky']],
             'groupId do client khai' => [['groupId' => 2], []],
-            'secret sai' => [['secret' => 'khong-dung'], []],
-            'secret đúng nhưng không có token' => [[], ['HTTP_X_SECRET' => 'tenant-secret-2']],
+            'secret đúng trong body' => [['secret' => 'tenant-secret-2'], []],
+            'secret đúng trong header' => [[], ['X-Secret' => 'tenant-secret-2']],
         ];
     }
 
     /**
+     * Tắt xác thực (chỉ có tác dụng ngoài production) thì request không token vẫn tới được controller: trường hợp xấu nhất.
+     *
      * @param  array<string, mixed>  $input
-     * @param  array<string, string>  $server
+     * @param  array<string, string>  $headers
      */
     #[Test]
     #[DataProvider('requestsWithoutTenant')]
-    public function n4_a_request_without_a_verified_token_has_no_tenant(array $input, array $server): void
+    public function n4_a_request_without_a_verified_token_has_no_tenant(array $input, array $headers): void
     {
-        $this->assertNull($this->authenticatedTenant($input, $server));
+        config(['cti_auth.enforce' => false]);
+        Route::middleware(['api', 'cti'])->post('/api/v1/__test/tenant', static fn (): array => ['tenant' => CurrentTenant::group()?->id]);
+
+        $this->postJson('/api/v1/__test/tenant', $input, $headers)->assertOk()->assertExactJson(['tenant' => null]);
     }
 
     #[Test]
@@ -154,17 +152,7 @@ final class ReviewDh01RoundThreeTest extends TestCase
     {
         $this->actAsTokenOf(99);
 
-        $this->assertNull($this->authenticatedTenant());
-    }
-
-    #[Test]
-    public function n4_emergency_rollback_outside_production_accepts_only_an_exact_secret(): void
-    {
-        config(['cti_auth.enforce' => false]);
-
-        $this->assertSame(2, (int) $this->authenticatedTenant([], ['HTTP_X_SECRET' => 'tenant-secret-2'])?->id);
-        $this->assertNull($this->authenticatedTenant(['secret' => 'khong-dung']));
-        $this->assertNull($this->authenticatedTenant(['groupId' => 2]));
+        $this->assertNull(CurrentTenant::group());
     }
 
     #[Test]
