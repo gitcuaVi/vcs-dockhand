@@ -26,10 +26,12 @@ use App\Services\CallReportService;
 use App\Services\ConferenceMergePlan;
 use App\Services\Freshdesk\FreshdeskApi;
 use App\Services\Freshdesk\FreshdeskKey;
+use App\Services\HistoryQueueLegs;
 use App\Services\HotdeskAgentResolver;
 use App\Services\MissedCallLock;
 use App\Services\MissedCallTenantResolver;
 use App\Services\PhoneMask;
+use App\Services\QueueCallEvidence;
 use App\Services\RecordingConverter;
 use App\Services\RecordingStorage;
 use App\Services\RecordingNoteRetry;
@@ -2454,7 +2456,8 @@ class CallTicketController extends Controller
      */
     /**
      * Có cuộc gọi được nghe máy với số khách trong khoảng [$fromTs, $toTs) không (gọi lại khách nghe / khách gọi vào được trả lời)
-     * So số theo 9 chữ số cuối như Báo cáo #6 (CallReportService::phoneKey); nhánh Queue có billsec > 0 nhưng NO ANSWER nên phải đủ cả hai điều kiện
+     * So số theo 9 chữ số cuối như Báo cáo #6 (CallReportService::phoneKey); chỉ tính khi có người thật nghe máy, khách nghe IVR / nhạc chờ
+     * rồi cúp không phải là đã liên hệ (QueueCallEvidence::isAnsweredByPerson)
      * Lỗi đọc CDR: coi như chưa liên hệ (giữ cách gộp Ticket như trước)
      *
      * @param  string  $phone
@@ -2477,15 +2480,16 @@ class CallTicketController extends Controller
                 ->where(function ($q) use ($phoneKey) {
                     $q->where('src', 'like', '%'.$phoneKey)->orWhere('dst', 'like', '%'.$phoneKey);
                 });
+            $answeredLegs = $query->get()->filter(static fn (object $leg): bool => QueueCallEvidence::isAnsweredByPerson($leg));
             // Hệ thống chỉ có một tenant: mọi cuộc gọi trên tổng đài là của tenant đó, không cần so số
-            if (MissedCallTenantResolver::onlyTenant() === $tenantId) {
-                return $query->exists();
+            if ($answeredLegs->isEmpty() || MissedCallTenantResolver::onlyTenant() === $tenantId) {
+                return $answeredLegs->isNotEmpty();
             }
 
             // Chỉ tính cuộc gọi có chặng thuộc tenant (máy nhánh, hàng đợi, hotline, DID): cuộc gọi của tenant khác tới cùng số
             // không phải là đã liên hệ khách của tenant này (finding N4)
             $numbers = $this->tenantPhoneNumbers($tenantId);
-            foreach ($query->get() as $leg) {
+            foreach ($answeredLegs as $leg) {
                 if ($this->legBelongsToNumbers($leg, $numbers)) {
                     return true;
                 }
@@ -2530,6 +2534,54 @@ class CallTicketController extends Controller
         }
     }
 
+    /**
+     * Cuộc gọi không phải cuộc nhỡ cần Ticket: đã có người thật nghe máy, hoặc khách cúp máy trong IVR / thông báo ghi âm
+     * (tổng đài nhấc máy nhưng chưa tới hàng đợi, DEV-02). Trả null khi vẫn là cuộc nhỡ hoặc không đọc được CDR.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function notMissedCallResult(string $uniqueId): ?array
+    {
+        try {
+            $cdr = \DB::connection('asteriskcdrdb')->table('cdr');
+            $linkedId = (string) ((clone $cdr)->where('uniqueid', $uniqueId)->value('linkedid') ?: $uniqueId);
+            $searchIds = array_values(array_unique([$uniqueId, $linkedId]));
+            $answeredLegs = (clone $cdr)
+                ->where(fn ($q) => $q->whereIn('linkedid', $searchIds)->orWhereIn('uniqueid', $searchIds))
+                ->where('disposition', 'ANSWERED')
+                ->where('billsec', '>', 0)
+                ->get(['lastapp', 'dstchannel', 'disposition', 'billsec']);
+        } catch (\Exception $e) {
+            \Log::warning('[processMissedCallLogic] Lỗi kiểm tra cuộc gọi đã nhấc máy từ CDR: '.PhoneMask::scrub($e->getMessage()));
+
+            return null;
+        }
+        if ($answeredLegs->isEmpty()) {
+            return null;
+        }
+
+        $evidence = QueueCallEvidence::fromQueueLogOrEmpty($searchIds);
+        $isConnected = in_array(true, array_column($evidence, 'is_connected'), true);
+        if ($isConnected || $answeredLegs->contains(static fn (object $leg): bool => QueueCallEvidence::isAnsweredByPerson($leg))) {
+            return [
+                'success' => true,
+                'code' => 200,
+                'is_answered' => true,
+                'message' => "Cuộc gọi {$uniqueId} (linkedid: {$linkedId}) đã có máy nhánh nhấc máy trả lời, bỏ qua không tạo Ticket cuộc gọi nhỡ.",
+            ];
+        }
+        if ($evidence !== [] || $answeredLegs->contains(static fn (object $leg): bool => QueueCallEvidence::isQueueLeg($leg))) {
+            return null;
+        }
+
+        return [
+            'success' => true,
+            'code' => 200,
+            'is_not_queued' => true,
+            'message' => "Cuộc gọi {$uniqueId} kết thúc khi chưa vào hàng đợi, bỏ qua không tạo Ticket cuộc gọi nhỡ.",
+        ];
+    }
+
     private function processMissedCallUnlocked(int $tenantId, $uniqueId, $phone, $queue, $reason, $callTime)
     {
         if (empty($uniqueId) || empty($phone)) {
@@ -2548,35 +2600,10 @@ class CallTicketController extends Controller
         $callTime = date('Y-m-d H:i:s', $callTimestamp);
         $cleanDigits = preg_replace('/[^0-9]/', '', $phone);
 
-        // 0. Chặn sinh vé nhỡ giả: Nếu cuộc gọi hoặc phiên gọi (linkedid) đã có máy nhánh nhấc máy trả lời (billsec > 0 hoặc ANSWERED)
-        try {
-            $cdrRow = \DB::connection('asteriskcdrdb')->table('cdr')
-                ->where('uniqueid', $uniqueId)
-                ->select('uniqueid', 'linkedid', 'billsec', 'disposition')
-                ->first();
-
-            $linkedId = $cdrRow ? (string) $cdrRow->linkedid : $uniqueId;
-            $searchIds = array_unique(array_filter([$uniqueId, $linkedId]));
-
-            $hasAnswered = \DB::connection('asteriskcdrdb')->table('cdr')
-                ->where(function ($q) use ($searchIds) {
-                    $q->whereIn('linkedid', $searchIds)
-                        ->orWhereIn('uniqueid', $searchIds);
-                })
-                ->where('disposition', 'ANSWERED')
-                ->where('billsec', '>', 0)
-                ->exists();
-
-            if ($hasAnswered) {
-                return [
-                    'success' => true,
-                    'code' => 200,
-                    'is_answered' => true,
-                    'message' => "Cuộc gọi {$uniqueId} (linkedid: {$linkedId}) đã có máy nhánh nhấc máy trả lời, bỏ qua không tạo Ticket cuộc gọi nhỡ.",
-                ];
-            }
-        } catch (\Exception $eCheckAns) {
-            \Log::warning('[processMissedCallLogic] Lỗi kiểm tra cuộc gọi đã nhấc máy từ CDR: '.$eCheckAns->getMessage());
+        // 0. Chặn sinh vé nhỡ giả: cuộc gọi đã có người nghe, hoặc khách cúp máy khi chưa vào hàng đợi
+        $skipped = $this->notMissedCallResult($uniqueId);
+        if ($skipped !== null) {
+            return $skipped;
         }
 
         // 1. Chống trùng lặp (Idempotency theo call_uniqueid)
@@ -5976,7 +6003,8 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Thêm các chặng Queue của cuộc chưa có chặng nào trong kết quả đã lọc máy nhánh (cuộc chưa đổ chuông tới máy nào)
+     * Thêm các chặng Queue của cuộc chưa có chặng nào trong kết quả đã lọc máy nhánh (cuộc chưa đổ chuông tới máy nào),
+     * kể cả cuộc mà CDR chỉ còn chặng phát bản ghi âm sau khi hết giờ chờ (HistoryQueueLegs)
      *
      * @param  \Illuminate\Support\Collection  $rows
      * @param  string[]  $queueNumbers
@@ -5994,6 +6022,7 @@ class CallTicketController extends Controller
                 ->orderBy('calldate', 'DESC')
                 ->limit($limit)
                 ->get()
+                ->concat(HistoryQueueLegs::missedWithoutQueueLeg($connection, $table, (string) $startDate, (string) $endDate, $queueNumbers, $limit))
                 ->filter(fn ($leg) => ! isset($knownIds[(string) ($leg->linkedid ?: $leg->uniqueid)]));
 
             // Cuộc đã có máy nghe (máy ngoài danh sách lọc): chặng Dial bị lọc nên chỉ còn chặng Queue, không phải cuộc nhỡ
@@ -6186,6 +6215,9 @@ class CallTicketController extends Controller
                     \Log::debug("[getCallLogsMetadata] Lỗi truy vấn CDR {$conn}: ".$cdrErr->getMessage());
                 }
             }
+
+            // Tổng đài tự nhấc máy mà không ai nghe: cuộc tới hàng đợi là cuộc nhỡ, khách cúp trong IVR (DEV-02) thì không hiện
+            $cdrRows = HistoryQueueLegs::relabel($cdrRows);
 
             // history.view_own: chỉ giữ chặng CDR mà Agent của token đang giữ máy nhánh vào lúc gọi (lọc máy nhánh ở trên chỉ thu hẹp truy vấn)
             if ($ownLegCheck !== null) {

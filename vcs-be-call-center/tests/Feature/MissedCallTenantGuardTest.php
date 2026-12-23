@@ -77,7 +77,7 @@ final class MissedCallTenantGuardTest extends TestCase
         });
         config(['database.connections.asteriskcdrdb' => ['driver' => 'sqlite', 'database' => ':memory:']]);
         Schema::connection('asteriskcdrdb')->create('cdr', function (Blueprint $t): void {
-            foreach (['uniqueid', 'linkedid', 'src', 'dst', 'dcontext', 'lastapp', 'disposition'] as $c) {
+            foreach (['uniqueid', 'linkedid', 'src', 'dst', 'channel', 'dstchannel', 'dcontext', 'lastapp', 'disposition'] as $c) {
                 $t->string($c)->nullable();
             }
             $t->dateTime('calldate')->nullable();

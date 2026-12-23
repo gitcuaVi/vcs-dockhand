@@ -7,6 +7,7 @@ use App\Models\CallTicketAssociation;
 use App\Services\MissedCallTenantResolver;
 use App\Services\MissedTicketRetryTracker;
 use App\Services\PhoneMask;
+use App\Services\QueueCallEvidence;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -14,6 +15,11 @@ class SyncMissedCallTickets extends Command
 {
     /** Hàng đợi ghi trên Ticket khi không tìm thấy chặng Queue của cuộc gọi */
     private const DEFAULT_QUEUE = 'CSKH';
+
+    private const NO_ANSWER = 'NO ANSWER';
+
+    /** Số máy nhánh dài tối đa 4 chữ số: số gọi dài hơn là khách */
+    private const MAX_INTERNAL_NUMBER_LENGTH = 4;
 
     /** Số cuộc gọi tối đa mỗi truy vấn CDR (whereIn) */
     private const QUERY_CHUNK = 500;
@@ -45,63 +51,13 @@ class SyncMissedCallTickets extends Command
         $this->info("[SyncMissedCallTickets] Bắt đầu quét cuộc gọi nhỡ từ: {$since}");
 
         try {
-            // 1. Lấy toàn bộ linkedid của các cuộc gọi đã có máy nhánh nhấc máy trả lời
-            $answeredLinkedIds = DB::connection('asteriskcdrdb')->table('cdr')
-                ->where('calldate', '>=', $since)
-                ->where('disposition', 'ANSWERED')
-                ->where('billsec', '>', 0)
-                ->whereNotNull('linkedid')
-                ->where('linkedid', '<>', '')
-                ->pluck('linkedid')
-                ->unique()
-                ->toArray();
-
-            $answeredSet = array_flip($answeredLinkedIds);
-
-            // 2. Lấy các cuộc gọi Inbound vào Queue/Hotline (số hàng đợi lấy động từ group_hotline)
-            $queueNumbers = $this->publishedQueueNumbers();
-            if (empty($queueNumbers)) {
-                $this->warn('[SyncMissedCallTickets] group_hotline chưa có hàng đợi nào (status = publish): chỉ lọc theo dcontext/lastapp.');
-            }
-            $candidateCdrs = DB::connection('asteriskcdrdb')->table('cdr')
-                ->where('calldate', '>=', $since)
-                ->where(function ($q) use ($queueNumbers) {
-                    $q->where('dcontext', 'ext-queues')
-                        ->orWhere('lastapp', 'Queue');
-                    if (! empty($queueNumbers)) {
-                        $q->orWhereIn('dst', $queueNumbers);
-                    }
-                })
-                ->whereRaw('LENGTH(src) > 4')
-                ->select('uniqueid', 'linkedid', 'src', 'dst', 'calldate', 'disposition')
-                ->orderBy('calldate', 'asc')
-                ->get();
-
+            // 1. Cuộc gọi đã tới hàng đợi, đã kết thúc và không ai nghe
+            $missedSessions = $this->missedQueueSessions($since);
             // Không có cuộc mới vẫn chạy tiếp để thử lại cuộc nhỡ đã tạo Ticket lỗi
-            if ($candidateCdrs->isEmpty()) {
+            if ($missedSessions === []) {
                 $this->info('[SyncMissedCallTickets] Không có cuộc gọi nhỡ Inbound mới.');
             }
-
-            // 3. Gom nhóm theo linkedid để loại trừ cuộc gọi đã nghe và trùng lặp
-            $missedSessions = [];
-            foreach ($candidateCdrs as $cdr) {
-                $lId = (string) ($cdr->linkedid ?: $cdr->uniqueid);
-                if (empty($lId) || isset($answeredSet[$lId])) {
-                    continue;
-                }
-
-                if (! isset($missedSessions[$lId])) {
-                    $missedSessions[$lId] = [
-                        'call_uniqueid' => $lId,
-                        'customer_phone' => trim($cdr->src),
-                        'queue' => trim($cdr->dst) ?: 'CSKH',
-                        'missed_reason' => $cdr->disposition ?: 'NO ANSWER',
-                        'call_time' => $cdr->calldate,
-                    ];
-                }
-            }
-
-            // 4. Lọc các cuộc gọi đã được ghi nhận trong call_ticket_associations (cuộc tạo Ticket lỗi đi theo dueRetryCalls)
+            // 2. Lọc các cuộc gọi đã được ghi nhận trong call_ticket_associations (cuộc tạo Ticket lỗi đi theo dueRetryCalls)
             $existingSet = array_flip($this->recordedCallIds($missedSessions));
 
             $pendingCalls = [];
@@ -200,8 +156,8 @@ class SyncMissedCallTickets extends Command
     }
 
     /**
-     * Số hàng đợi của các cuộc gọi (chặng Queue trong CDR) để mô tả Ticket đúng như lần tạo đầu.
-     * Mỗi cuộc lấy chặng Queue sớm nhất; cuộc không có chặng Queue (hoặc dst rỗng) không có trong kết quả (dùng DEFAULT_QUEUE).
+     * Số hàng đợi của các cuộc gọi (chặng Queue trong CDR, không có thì theo queue_log) để mô tả Ticket đúng như lần tạo đầu.
+     * Mỗi cuộc lấy chặng Queue sớm nhất; cuộc không tìm thấy hàng đợi ở cả hai nơi không có trong kết quả (dùng DEFAULT_QUEUE).
      *
      * @param  array<int, string>  $linkedIds
      * @return array<string, string> linkedid => số hàng đợi
@@ -221,6 +177,12 @@ class SyncMissedCallTickets extends Command
                 if ($queue !== '' && ! isset($queues[(string) $row->linkedid])) {
                     $queues[(string) $row->linkedid] = $queue;
                 }
+            }
+        }
+        $withoutQueueLeg = array_values(array_diff($linkedIds, array_map('strval', array_keys($queues))));
+        foreach (QueueCallEvidence::fromQueueLogOrEmpty($withoutQueueLeg) as $callId => $found) {
+            if ($found['queue'] !== '') {
+                $queues[(string) $callId] = $found['queue'];
             }
         }
 
@@ -290,7 +252,7 @@ class SyncMissedCallTickets extends Command
 
         $this->info('[SyncMissedCallTickets] Phát hiện '.count($calls).' cuộc nhỡ. Đang xử lý đợt '.count($processBatch).' cuộc...');
 
-        // 5. Khởi tạo controller độc lập và xử lý tạo vé Freshdesk
+        // 3. Khởi tạo controller độc lập và xử lý tạo vé Freshdesk
         $controller = app(CallTicketController::class);
         $successCount = 0;
 
@@ -340,22 +302,57 @@ class SyncMissedCallTickets extends Command
     }
 
     /**
-     * Số hàng đợi của mọi tenant, lấy từ group_hotline.queues (chuỗi phân tách bằng dấu phẩy)
+     * Cuộc gọi vào từ $since đã tới hàng đợi, đã kết thúc và không có người thật nghe máy.
+     * CDR ghi ANSWERED cả khi chỉ có nhạc chờ / bản ghi âm nhấc máy, và mất chặng Queue khi không máy nào đổ chuông,
+     * nên việc tới hàng đợi và việc có người nghe xét theo cả queue_log (QueueCallEvidence).
      *
-     * @return string[]
+     * @return array<string, array<string, string>> linkedid => cuộc nhỡ
      */
-    private function publishedQueueNumbers()
+    private function missedQueueSessions(string $since): array
     {
-        $numbers = [];
-        foreach (\App\Services\MitekNative\SharedTables::table('group_hotline')->where('status', 'publish')->pluck('queues') as $queues) {
-            foreach (explode(',', (string) $queues) as $queue) {
-                $queue = trim($queue);
-                if ($queue !== '') {
-                    $numbers[$queue] = true;
-                }
+        $legs = DB::connection('asteriskcdrdb')->table('cdr')
+            ->where('calldate', '>=', $since)
+            ->orderBy('calldate', 'asc')
+            ->get(['uniqueid', 'linkedid', 'src', 'dst', 'channel', 'dstchannel', 'lastapp', 'calldate', 'disposition', 'billsec']);
+
+        $answered = [];
+        $customerLegs = [];
+        foreach ($legs as $leg) {
+            $callId = (string) ($leg->linkedid ?: $leg->uniqueid);
+            if (QueueCallEvidence::isAnsweredByPerson($leg)) {
+                $answered[$callId] = true;
+            }
+            // Chặng của chính khách chỉ được ghi khi cuộc gọi kết thúc: cuộc còn đang chờ mới có chặng đổ chuông của máy nhánh thì chưa xét
+            $isCustomerLeg = (string) $leg->uniqueid === $callId || QueueCallEvidence::isQueueLeg($leg);
+            if ($callId !== '' && $isCustomerLeg && strlen((string) $leg->src) > self::MAX_INTERNAL_NUMBER_LENGTH) {
+                $customerLegs[$callId][] = $leg;
             }
         }
+        $customerLegs = array_diff_key($customerLegs, $answered);
+        if ($customerLegs === []) {
+            return [];
+        }
 
-        return array_keys($numbers);
+        $evidence = QueueCallEvidence::fromQueueLogOrEmpty(array_map('strval', array_keys($customerLegs)));
+        $sessions = [];
+        foreach ($customerLegs as $callId => $callLegs) {
+            $callId = (string) $callId;
+            $found = $evidence[$callId] ?? null;
+            $queueLeg = collect($callLegs)->first(static fn (object $leg): bool => QueueCallEvidence::isQueueLeg($leg));
+            if (($found['is_connected'] ?? false) || ($found === null && $queueLeg === null)) {
+                continue;
+            }
+            $first = $queueLeg ?? $callLegs[0];
+            $sessions[$callId] = [
+                'call_uniqueid' => $callId,
+                'customer_phone' => trim((string) $first->src),
+                'queue' => ($found['queue'] ?? '') ?: (trim((string) $first->dst) ?: self::DEFAULT_QUEUE),
+                // ANSWERED ở đây là tổng đài tự nhấc máy, với khách vẫn là không ai nghe
+                'missed_reason' => in_array($first->disposition, [null, '', 'ANSWERED'], true) ? self::NO_ANSWER : (string) $first->disposition,
+                'call_time' => (string) $callLegs[0]->calldate,
+            ];
+        }
+
+        return $sessions;
     }
 }
