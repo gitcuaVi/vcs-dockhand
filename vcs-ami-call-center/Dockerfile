@@ -443,6 +443,8 @@ RUN chown -R asterisk:asterisk /etc/asterisk /var/log/asterisk \
 
 # 11. Install FreePBX 17, initialize local database, embed custom dialplans & build compact seed archives
 # Note (AMI-7): Upstream freepbx-17.0-latest.tgz is a rolling pointer; pass --build-arg FREEPBX_SHA256=<sha256> in CI/MOP to enforce checksum verification.
+# Note: FreePBX's ./install exits 1 even on success, so success is detected by its final message.
+# Keep "|| true" inside { ...; }: a bare "a && b || true && c" hides every failure before it.
 ARG FREEPBX_SHA256=""
 WORKDIR /usr/src
 RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEPBX_VERSION}-latest.tgz" \
@@ -462,7 +464,8 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && asterisk -U asterisk -G asterisk \
     && for i in $(seq 1 15); do asterisk -rx "core show version" && break || sleep 1; done \
     && cd /usr/src/freepbx \
-    && ./install -n --dbuser=asterisk --dbpass="${BUILD_DB_PASS}" --dbname=asterisk \
+    && ./install -n --dbuser=asterisk --dbpass="${BUILD_DB_PASS}" --dbname=asterisk 2>&1 | tee /tmp/freepbx-install.log \
+    && grep -q "You have successfully installed FreePBX" /tmp/freepbx-install.log \
     && chmod +x /var/lib/asterisk/bin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/sbin/fwconsole \
     && ln -sf /var/lib/asterisk/bin/fwconsole /usr/local/sbin/fwconsole \
@@ -470,19 +473,21 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && printf '<?php\n$amp_conf["AMPDBUSER"] = "asterisk";\n$amp_conf["AMPDBPASS"] = "%s";\n$amp_conf["AMPDBHOST"] = "localhost";\n$amp_conf["AMPDBPORT"] = "3306";\n$amp_conf["AMPDBNAME"] = "asterisk";\n$amp_conf["AMPDBENGINE"] = "mysql";\n$amp_conf["datasource"] = "";\n\nrequire_once("/var/www/html/admin/bootstrap.php");\n?>\n' "${BUILD_DB_PASS}" > /etc/freepbx.conf \
     && chown asterisk:asterisk /etc/freepbx.conf \
     && chmod 640 /etc/freepbx.conf \
-    && /var/lib/asterisk/bin/fwconsole setting AMPMGRPASS "${BUILD_AMI_PASS}" \
+    && /var/lib/asterisk/bin/fwconsole setting AMPMGRPASS "${BUILD_AMI_PASS}" > /dev/null \
     && sed -i "s/^[[:space:]]*secret[[:space:]]*=.*/secret = ${BUILD_AMI_PASS}/" /etc/asterisk/manager.conf \
     && asterisk -rx "manager reload" \
     && /var/lib/asterisk/bin/fwconsole chown \
     && /var/lib/asterisk/bin/fwconsole reload \
     && /var/lib/asterisk/bin/fwconsole ma enablerepo standard extended \
-    && /var/lib/asterisk/bin/fwconsole ma downloadinstall arimanager asteriskinfo filestore backup bulkhandler timeconditions \
-    && /var/lib/asterisk/bin/fwconsole ma disable ucp \
+    && /var/lib/asterisk/bin/fwconsole ma downloadinstall blacklist timeconditions \
+    && for m in blacklist timeconditions; do \
+         [ "$(mysql -u root -N asterisk -e "SELECT enabled FROM modules WHERE modulename='$m';")" = "1" ] \
+           || { echo "ERROR: FreePBX module '$m' is missing or not enabled" >&2; exit 1; }; \
+       done \
+    && { /var/lib/asterisk/bin/fwconsole ma disable ucp || true; } \
     && /var/lib/asterisk/bin/fwconsole reload \
-    && mysql -u root asteriskcdrdb -e "CREATE TABLE IF NOT EXISTS queue_log (id INT PRIMARY KEY AUTO_INCREMENT, time VARCHAR(26) DEFAULT NULL, callid VARCHAR(32) DEFAULT NULL, queuename VARCHAR(32) DEFAULT NULL, agent VARCHAR(32) DEFAULT NULL, event VARCHAR(32) DEFAULT NULL, data1 VARCHAR(100) DEFAULT NULL, data2 VARCHAR(100) DEFAULT NULL, data3 VARCHAR(100) DEFAULT NULL, data4 VARCHAR(100) DEFAULT NULL, data5 VARCHAR(100) DEFAULT NULL, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP);" \
-    && mysql -u root asterisk -e "UPDATE freepbx_settings SET value='yes' WHERE keyword='DEVICE_SIP_SENDRPID'; UPDATE freepbx_settings SET value='90' WHERE keyword='TRUNK_RING_TIMER'; UPDATE freepbx_settings SET value='WAV' WHERE keyword='MIXMON_FORMAT'; UPDATE freepbx_settings SET value='Asia/Ho_Chi_Minh' WHERE keyword='PHPTIMEZONE'; UPDATE freepbx_settings SET value='1' WHERE keyword IN ('SIGNATURECHECK','AMPDISABLELOG','PM2DISABLELOG','AS_DISPLAY_READONLY_SETTINGS','AS_OVERRIDE_READONLY','SYS_STATS_DISABLE','DEVICE_REMOVE_MAILBOX','SERVERINTITLE','MODULEADMINWGET'); UPDATE freepbx_settings SET value='0' WHERE keyword IN ('CEL_ENABLED','VIEW_FW_STATUS','LAUNCH_AGI_AS_FASTAGI','AMPBADNUMBER','LOG_OUT_MESSAGES','USERESMWIBLF'); UPDATE freepbx_settings SET value='/opt/pre_reload.sh' WHERE keyword='PRE_RELOAD';" \
-    && /var/lib/asterisk/bin/fwconsole stop || true \
-    && asterisk -rx "core stop now" || true \
+    && { /var/lib/asterisk/bin/fwconsole stop || true; } \
+    && { asterisk -rx "core stop now" || true; } \
     && service mariadb stop \
     && touch /etc/freepbx.initialized \
     && cp /defaults/etc/asterisk_custom/extensions_custom.conf /etc/asterisk/extensions_custom.conf \
@@ -497,14 +502,14 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && tar -czf /defaults/var/www/html.tar.gz -C /var/www/html . \
     && tar -czf /defaults/var/spool/asterisk.tar.gz -C /var/spool/asterisk . \
     && tar -czf /defaults/var/log/asterisk.tar.gz -C /var/log/asterisk . \
-    && find /var/lib/asterisk -type d -name ".ssh" -exec rm -rf {} + 2>/dev/null || true \
-    && find /root -type d -name ".ssh" -exec rm -rf {} + 2>/dev/null || true \
-    && find / -type f -name "id_rsa*" -delete 2>/dev/null || true \
-    && find / -type f -name "id_dsa*" -delete 2>/dev/null || true \
-    && find / -type f -name "id_ecdsa*" -delete 2>/dev/null || true \
-    && find / -type f -name "id_ed25519*" -delete 2>/dev/null || true \
-    && find / -type f -name "known_hosts" -delete 2>/dev/null || true \
-    && find / -type f -name "authorized_keys" -delete 2>/dev/null || true \
+    && { find /var/lib/asterisk -type d -name ".ssh" -exec rm -rf {} + 2>/dev/null || true; } \
+    && { find /root -type d -name ".ssh" -exec rm -rf {} + 2>/dev/null || true; } \
+    && { find / -type f -name "id_rsa*" -delete 2>/dev/null || true; } \
+    && { find / -type f -name "id_dsa*" -delete 2>/dev/null || true; } \
+    && { find / -type f -name "id_ecdsa*" -delete 2>/dev/null || true; } \
+    && { find / -type f -name "id_ed25519*" -delete 2>/dev/null || true; } \
+    && { find / -type f -name "known_hosts" -delete 2>/dev/null || true; } \
+    && { find / -type f -name "authorized_keys" -delete 2>/dev/null || true; } \
     && chown -R asterisk:asterisk /etc/freepbx.conf /var/www/html /var/lib/asterisk \
     && chmod 640 /etc/freepbx.conf \
     && chmod -R 755 /var/www/html /var/lib/asterisk \
