@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Exception;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class RecordingConverter
 {
@@ -13,6 +14,20 @@ class RecordingConverter
      * @var int
      */
     protected $downloadTimeout = 30;
+
+    /** Thời gian chờ kết nối tới tổng đài khi tải file ghi âm (giây) */
+    private const CONNECT_TIMEOUT = 5;
+
+    /** Tổng đài không gửi thêm byte nào trong từng này giây thì bỏ, không chờ hết thời gian tải tối đa */
+    private const STALL_TIMEOUT = 15;
+
+    /** Thời gian tải tối đa khi đẩy kho chạy nền (giây): cuộc gọi vài giờ có file hơn trăm MB */
+    private const ARCHIVE_DOWNLOAD_TIMEOUT = 120;
+
+    /** Phần đầu file WAV do Asterisk ghi; số byte mỗi giây nằm ở vị trí 28 */
+    private const WAV_HEADER_BYTES = 44;
+
+    private const WAV_BYTE_RATE_OFFSET = 28;
 
     /**
      * Lấy đường dẫn thư mục làm việc của file ghi âm OGG (ngoài public/, xem config filesystems.disks.recordings.work_dir)
@@ -87,9 +102,10 @@ class RecordingConverter
      *
      * @param  string  $url
      * @param  string  $destinationPath
+     * @param  int|null  $timeoutSeconds  để trống thì dùng $downloadTimeout
      * @return bool
      */
-    public function downloadRecording($url, $destinationPath)
+    public function downloadRecording($url, $destinationPath, ?int $timeoutSeconds = null)
     {
         $fp = fopen($destinationPath, 'w+');
         if (! $fp) {
@@ -103,7 +119,10 @@ class RecordingConverter
         // Không đi theo chuyển hướng: máy chủ được phép có thể chuyển sang máy nội bộ (SSRF)
         curl_setopt($ch, CURLOPT_FOLLOWLOCATION, false);
         curl_setopt($ch, CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $this->downloadTimeout);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, self::CONNECT_TIMEOUT);
+        curl_setopt($ch, CURLOPT_LOW_SPEED_LIMIT, 1);
+        curl_setopt($ch, CURLOPT_LOW_SPEED_TIME, self::STALL_TIMEOUT);
+        curl_setopt($ch, CURLOPT_TIMEOUT, $timeoutSeconds ?? $this->downloadTimeout);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
 
@@ -114,10 +133,12 @@ class RecordingConverter
         fclose($fp);
 
         if (! $success || $httpCode < 200 || $httpCode >= 300 || ! file_exists($destinationPath) || filesize($destinationPath) === 0) {
+            // Tên file ghi âm có số điện thoại khách
+            $maskedUrl = PhoneMask::scrub((string) $url);
             if ($httpCode === 404) {
-                Log::warning("[RecordingConverter] WAV tải về 404 từ URL: {$url}");
+                Log::warning("[RecordingConverter] WAV tải về 404 từ URL: {$maskedUrl}");
             } else {
-                Log::warning("[RecordingConverter] Tải file ghi âm thất bại từ URL {$url}: HTTP {$httpCode}, error: {$curlError}");
+                Log::warning("[RecordingConverter] Tải file ghi âm thất bại từ URL {$maskedUrl}: HTTP {$httpCode}, error: {$curlError}");
             }
             if (file_exists($destinationPath)) {
                 @unlink($destinationPath);
@@ -502,6 +523,63 @@ class RecordingConverter
                 @unlink($lockPath);
             }
         }
+    }
+
+    /**
+     * Chuyển một file WAV đã ghi xong của tổng đài sang OGG trong thư mục tạm, cho lệnh cti:recordings-archive.
+     * File WAV gốc được phép xóa sau bước này nên chặt hơn convertToOgg: phải tải đủ, không đoán định dạng khi sox lỗi,
+     * và bản OGG phải dài bằng bản gốc.
+     *
+     * @param  int  $expectedBytes  kích thước file trên tổng đài
+     * @return string đường dẫn file OGG tạm, nơi gọi tự xóa
+     *
+     * @throws RuntimeException
+     */
+    public function convertFinishedWav(string $wavUrl, int $expectedBytes): string
+    {
+        $base = rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR.uniqid('archive_', true);
+        $wavPath = "{$base}.wav";
+        $oggPath = "{$base}.ogg";
+        try {
+            if (! $this->downloadRecording($wavUrl, $wavPath, self::ARCHIVE_DOWNLOAD_TIMEOUT)) {
+                throw new RuntimeException('không tải được file WAV từ tổng đài');
+            }
+            $bytes = (int) filesize($wavPath);
+            if ($bytes !== $expectedBytes) {
+                throw new RuntimeException("file WAV tải về {$bytes} byte, khác {$expectedBytes} byte trên tổng đài");
+            }
+            $output = [];
+            $exitCode = 1;
+            // --ignore-length: tổng đài dừng đột ngột thì phần đầu file WAV ghi độ dài 0, sox phải đọc tới hết file
+            $this->runCommand(sprintf('sox --ignore-length %s -r 8000 -c 1 %s 2>&1', escapeshellarg($wavPath), escapeshellarg($oggPath)), $output, $exitCode);
+            if ($exitCode !== 0 || ! $this->verifyOggFormat($oggPath)) {
+                throw new RuntimeException('sox không chuyển được sang OGG: '.implode(' ', $output));
+            }
+            $wavSeconds = $this->wavSeconds($wavPath);
+            $oggSeconds = (int) $this->getAudioDuration($oggPath);
+            if ($oggSeconds + 1 < $wavSeconds) {
+                throw new RuntimeException("bản OGG chỉ có {$oggSeconds} giây, file WAV có ".round($wavSeconds, 1).' giây');
+            }
+
+            return $oggPath;
+        } catch (RuntimeException $e) {
+            $this->cleanup([$oggPath]);
+            throw $e;
+        } finally {
+            $this->cleanup([$wavPath]);
+        }
+    }
+
+    /** Số giây âm thanh tính theo kích thước thật của file WAV (độ dài ghi ở đầu file có thể sai) */
+    private function wavSeconds(string $wavPath): float
+    {
+        $header = (string) file_get_contents($wavPath, false, null, 0, self::WAV_HEADER_BYTES);
+        $byteRate = strlen($header) === self::WAV_HEADER_BYTES ? unpack('V', $header, self::WAV_BYTE_RATE_OFFSET)[1] : 0;
+        if ($byteRate < 1) {
+            throw new RuntimeException('file tải về không phải WAV');
+        }
+
+        return (filesize($wavPath) - self::WAV_HEADER_BYTES) / $byteRate;
     }
 
     /**

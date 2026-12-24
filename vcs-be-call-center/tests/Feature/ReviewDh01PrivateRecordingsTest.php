@@ -260,11 +260,12 @@ final class ReviewDh01PrivateRecordingsTest extends TestCase
         $this->useRemoteDisk(publicLink: true);
         $callId = $this->recentCallId();
         $this->seedCall($callId);
-        $this->store()->put($this->storeKey($callId), $this->realOgg());
+        $ogg = $this->realOgg();
+        $this->store()->put($this->storeKey($callId), $ogg);
         $first = $this->getJson("/api/v1/calls/{$callId}/recording", $this->headers())->assertOk()->json('data');
 
-        // Nội dung không còn là OGG hợp lệ: nếu còn kéo về và kiểm tra lại thì lần này sẽ lỗi
-        $this->store()->put($this->storeKey($callId), 'khong-phai-ogg');
+        // Cùng kích thước nhưng không còn là OGG hợp lệ: nếu còn kéo về và kiểm tra lại thì lần này sẽ lỗi
+        $this->store()->put($this->storeKey($callId), str_repeat('x', strlen($ogg)));
 
         $this->assertSame($first, $this->getJson("/api/v1/calls/{$callId}/recording", $this->headers())->assertOk()->json('data'));
     }

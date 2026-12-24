@@ -33,6 +33,7 @@ use App\Services\MissedCallTenantResolver;
 use App\Services\PhoneMask;
 use App\Services\QueueCallEvidence;
 use App\Services\RecordingConverter;
+use App\Services\RecordingName;
 use App\Services\RecordingStorage;
 use App\Services\RecordingNoteRetry;
 use App\Services\ReportTimeWindow;
@@ -1830,11 +1831,9 @@ class CallTicketController extends Controller
             return rtrim($recBase, '/').'/'.$clean;
         }
 
-        // Ưu tiên trích xuất ngày YYYY/MM/DD/ từ tên file (dạng -YYYYMMDD-)
-        $datePrefix = '';
-        if (preg_match('/-(\d{4})(\d{2})(\d{2})-/', $clean, $dMatch)) {
-            $datePrefix = "{$dMatch[1]}/{$dMatch[2]}/{$dMatch[3]}/";
-        } elseif (! empty($cdr->calldate)) {
+        // Tổng đài cất file theo ngày trong tên file; calldate của chặng sau nửa đêm có thể đã sang ngày khác
+        $datePrefix = RecordingName::dateFolder($clean) ?? '';
+        if ($datePrefix === '' && ! empty($cdr->calldate)) {
             $datePrefix = date('Y/m/d/', strtotime($cdr->calldate));
         }
 
@@ -2322,9 +2321,9 @@ class CallTicketController extends Controller
             // 2. Tìm CDR
             $cdr = $this->findCdrRecord($uniqueId);
 
-            // 3. Thử tìm hoặc chuyển đổi OGG
+            // 3. Thử tìm hoặc chuyển đổi OGG (tên theo mã trong tên file ghi âm: cùng một file với Lịch sử và lệnh cti:recordings-archive)
             $conversion = null;
-            $oggFilename = $converter->oggFilename($uniqueId);
+            $oggFilename = $converter->oggFilename(RecordingName::callId((string) $this->buildWavUrlFromCdr($cdr)) ?? $uniqueId);
             $persistentPath = $converter->getStorageDir().DIRECTORY_SEPARATOR.$oggFilename;
 
             // Cuộc gọi ra khách không nghe máy (Softphone gửi is_unanswered): không có đàm thoại nên không đính kèm ghi âm
@@ -2341,7 +2340,7 @@ class CallTicketController extends Controller
             } else {
                 $recordingUrl = $this->resolveRecordingUrl($uniqueId, $directRecordingUrl);
                 if (! empty($recordingUrl)) {
-                    $conversion = $converter->convertToOgg($recordingUrl, $uniqueId);
+                    $conversion = $converter->convertToOgg($recordingUrl, RecordingName::callId($recordingUrl) ?? $uniqueId);
                 }
             }
 
@@ -3126,7 +3125,8 @@ class CallTicketController extends Controller
 
     /**
      * Kho S3 đã có file và lần nghe trước đã ghi thời lượng: trả link luôn, không kéo file về máy chủ.
-     * Trả null khi chưa đủ thông tin hoặc kho không truy cập được (đi tiếp luồng thường).
+     * Trả null khi chưa đủ thông tin, file trên kho đã khác lần nghe trước (được thay bằng bản đầy đủ hơn)
+     * hoặc kho không truy cập được (đi tiếp luồng thường).
      *
      * @return array<string, mixed>|null
      */
@@ -3138,7 +3138,8 @@ class CallTicketController extends Controller
             return null;
         }
         try {
-            if ($storage->locate($oggFilename) === null) {
+            $size = $storage->sizeOf($oggFilename);
+            if ($size === null || $size !== ($meta['recording_file_size'] ?? null)) {
                 return null;
             }
         } catch (\Throwable $e) {
@@ -3184,7 +3185,10 @@ class CallTicketController extends Controller
             }
 
             $converter = new RecordingConverter;
-            $oggFilename = $converter->oggFilename($uniqueId);
+            $cdr = $this->findCdrRecord($uniqueId);
+            $wavUrl = $this->buildWavUrlFromCdr($cdr);
+            $recordingId = RecordingName::callId((string) $wavUrl) ?? $uniqueId;
+            $oggFilename = $converter->oggFilename($recordingId);
             $persistentPath = $converter->getStorageDir().DIRECTORY_SEPARATOR.$oggFilename;
 
             $stored = $request->query('stream') == '1' ? null : $this->storedRecordingData($uniqueId, $oggFilename);
@@ -3198,8 +3202,6 @@ class CallTicketController extends Controller
                 $durationSec = $converter->getAudioDuration($persistentPath);
                 $fileSize = filesize($persistentPath);
 
-                // Tìm CDR để lấy đúng recording_uniqueid & linkedid
-                $cdr = $this->findCdrRecord($uniqueId);
                 $recUniqueId = ! empty($cdr->uniqueid) ? (string) $cdr->uniqueid : $uniqueId;
                 $linkedId = ! empty($cdr->linkedid) ? (string) $cdr->linkedid : $uniqueId;
 
@@ -3248,8 +3250,7 @@ class CallTicketController extends Controller
                 ], 200);
             }
 
-            // 2. Nếu chưa có OGG, tìm CDR và chuyển đổi từ WAV
-            $cdr = $this->findCdrRecord($uniqueId);
+            // 2. Nếu chưa có OGG, chuyển đổi từ WAV của dòng CDR
             if (! $cdr || empty($cdr->recordingfile)) {
                 return response()->json([
                     'code' => 404,
@@ -3257,7 +3258,6 @@ class CallTicketController extends Controller
                 ], 404);
             }
 
-            $wavUrl = $this->buildWavUrlFromCdr($cdr);
             if (empty($wavUrl)) {
                 return response()->json([
                     'code' => 404,
@@ -3265,7 +3265,7 @@ class CallTicketController extends Controller
                 ], 404);
             }
 
-            $conversion = $converter->convertToOgg($wavUrl, $uniqueId);
+            $conversion = $converter->convertToOgg($wavUrl, $recordingId);
             if (! $conversion || empty($conversion['url']) || ! file_exists($conversion['path']) || filesize($conversion['path']) === 0) {
                 return $this->recordingNotCreatedResponse($oggFilename);
             }
@@ -3344,7 +3344,10 @@ class CallTicketController extends Controller
             }
 
             $converter = new RecordingConverter;
-            $oggFilename = $converter->oggFilename($uniqueId);
+            $cdr = $this->findCdrRecord($uniqueId);
+            $wavUrl = $this->buildWavUrlFromCdr($cdr);
+            $recordingId = RecordingName::callId((string) $wavUrl) ?? $uniqueId;
+            $oggFilename = $converter->oggFilename($recordingId);
             $persistentPath = $converter->getStorageDir().DIRECTORY_SEPARATOR.$oggFilename;
 
             // 1. Nếu OGG đã có sẵn
@@ -3354,8 +3357,7 @@ class CallTicketController extends Controller
                 ]);
             }
 
-            // 2. Nếu chưa có, tìm CDR và chuyển đổi
-            $cdr = $this->findCdrRecord($uniqueId);
+            // 2. Nếu chưa có, chuyển đổi từ WAV của dòng CDR
             if (! $cdr || empty($cdr->recordingfile)) {
                 return response()->json([
                     'code' => 404,
@@ -3363,7 +3365,6 @@ class CallTicketController extends Controller
                 ], 404);
             }
 
-            $wavUrl = $this->buildWavUrlFromCdr($cdr);
             if (empty($wavUrl)) {
                 return response()->json([
                     'code' => 404,
@@ -3371,7 +3372,7 @@ class CallTicketController extends Controller
                 ], 404);
             }
 
-            $conversion = $converter->convertToOgg($wavUrl, $uniqueId);
+            $conversion = $converter->convertToOgg($wavUrl, $recordingId);
             if (! $conversion || empty($conversion['path']) || ! file_exists($conversion['path'])) {
                 return $this->recordingNotCreatedResponse($oggFilename);
             }

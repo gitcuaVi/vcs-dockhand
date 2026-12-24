@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services;
 
 use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Filesystem\AwsS3V3Adapter;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -32,6 +33,9 @@ class RecordingStorage
     public const FILENAME_PATTERN = '/^recording-[A-Za-z0-9_\-]+-[0-9a-f]{20}\.ogg$/';
 
     private const SECONDS_PER_DAY = 86400;
+
+    /** Chờ kho trả lời khi kiểm tra trước lúc đẩy hàng loạt (giây) */
+    private const PROBE_SECONDS = 5;
 
     /** Tên file bắt đầu bằng mã cuộc gọi của tổng đài: <giây Unix lúc bắt đầu>_<số thứ tự> */
     private const CALL_TIME_PATTERN = '/^recording-(\d{10})_\d+/';
@@ -72,12 +76,39 @@ class RecordingStorage
         return null;
     }
 
-    /** Kho đã có đúng file này (cùng kích thước với file ở local). */
-    public function isStored(string $filename, string $localPath): bool
+    /** Số byte của file trên kho, null nếu kho không có. */
+    public function sizeOf(string $filename): ?int
     {
         $key = $this->locate($filename);
 
-        return $key !== null && $this->disk()->size($key) === filesize($localPath);
+        return $key === null ? null : $this->disk()->size($key);
+    }
+
+    /**
+     * Kho đã có file này và không ngắn hơn bản ở local. Bản trên kho có thể dài hơn: lệnh cti:recordings-archive thay bản chuyển đổi
+     * lúc cuộc gọi chưa xong bằng bản đầy đủ, không được đẩy bản ngắn đè lại.
+     */
+    public function isStored(string $filename, string $localPath): bool
+    {
+        $size = $this->sizeOf($filename);
+
+        return $size !== null && $size >= filesize($localPath);
+    }
+
+    /** Ném lỗi khi kho không trả lời trong vài giây, sai khóa truy cập hoặc không có bucket. */
+    public function assertReachable(): void
+    {
+        $disk = $this->disk();
+        if (! $disk instanceof AwsS3V3Adapter) {
+            $disk->exists('kiem-tra-ket-noi');
+
+            return;
+        }
+        $disk->getClient()->headBucket([
+            'Bucket' => config('filesystems.disks.'.self::DISK.'.bucket'),
+            '@http' => ['connect_timeout' => self::PROBE_SECONDS, 'timeout' => self::PROBE_SECONDS],
+            '@retries' => 0,
+        ]);
     }
 
     /**
@@ -181,7 +212,7 @@ class RecordingStorage
     }
 
     /**
-     * Đẩy file vừa chuyển đổi lên kho (không làm gì khi kho là thư mục local).
+     * Đẩy file vừa chuyển đổi lên kho (không làm gì khi kho là thư mục local, hoặc kho đã có bản không ngắn hơn).
      * Lỗi không chặn luồng xử lý (file vẫn có ở local), chỉ ghi log.
      */
     public function publish(string $localPath, string $filename): void
@@ -190,15 +221,26 @@ class RecordingStorage
             return;
         }
         try {
-            $stream = fopen($localPath, 'rb');
-            $key = $this->key($filename);
-            $this->disk()->writeStream($key, $stream, ['ContentType' => 'audio/ogg']);
+            if ($this->isStored($filename, $localPath)) {
+                return;
+            }
+            $this->store($localPath, $filename);
+            Log::info("[RecordingStorage] Đã đẩy lên kho ghi âm: {$this->key($filename)}");
+        } catch (Throwable $e) {
+            Log::error("[RecordingStorage] Không đẩy được {$filename} lên kho ghi âm: ".$e->getMessage());
+        }
+    }
+
+    /** Ghi file lên kho, thay bản cũ nếu có. Ném lỗi khi kho lỗi. */
+    public function store(string $localPath, string $filename): void
+    {
+        $stream = fopen($localPath, 'rb');
+        try {
+            $this->disk()->writeStream($this->key($filename), $stream, ['ContentType' => 'audio/ogg']);
+        } finally {
             if (is_resource($stream)) {
                 fclose($stream);
             }
-            Log::info("[RecordingStorage] Đã đẩy lên kho ghi âm: {$key}");
-        } catch (Throwable $e) {
-            Log::error("[RecordingStorage] Không đẩy được {$filename} lên kho ghi âm: ".$e->getMessage());
         }
     }
 

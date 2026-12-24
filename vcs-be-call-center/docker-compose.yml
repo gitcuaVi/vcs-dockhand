@@ -69,7 +69,7 @@ services:
       DB_DATABASE: ${CTI_DB_NAME:-cti_tplus}
       DB_USERNAME: ${CTI_DB_USER}
       DB_PASSWORD: ${CTI_DB_PASSWORD}
-      # DB tổng đài (bảng sip / users / queues_config): chỉ đọc
+      # DB tổng đài (bảng sip / users / queues_config): chỉ đọc. Kho ghi âm là s3 thì cần thêm quyền UPDATE trên bảng asteriskcdrdb.recording_archive
       PBX_ALIAS: pbx01
       DB_HOST_PBX: ${PBX_HOST:?đặt PBX_HOST (IP máy chạy voicecall-pbx)}
       DB_PORT_PBX: ${PBX_DB_PORT:-3306}

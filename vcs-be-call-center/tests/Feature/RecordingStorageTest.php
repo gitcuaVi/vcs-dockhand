@@ -6,6 +6,7 @@ namespace Tests\Feature;
 
 use App\Services\RecordingConverter;
 use App\Services\RecordingStorage;
+use Aws\S3\Exception\S3Exception;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
@@ -173,6 +174,28 @@ final class RecordingStorageTest extends TestCase
     }
 
     #[Test]
+    public function storage_that_accepts_connections_but_never_answers_is_given_up_after_a_few_seconds(): void
+    {
+        $silent = stream_socket_server('tcp://127.0.0.1:0');
+        config(['filesystems.disks.recordings' => [
+            'driver' => 's3', 'key' => 'k', 'secret' => 's', 'region' => 'us-east-1', 'bucket' => 'vcs-callcenter',
+            'endpoint' => 'http://'.stream_socket_get_name($silent, false), 'use_path_style_endpoint' => true, 'throw' => true,
+        ]]);
+        Storage::forgetDisk(RecordingStorage::DISK);
+        $startedAt = microtime(true);
+
+        try {
+            app(RecordingStorage::class)->assertReachable();
+            $this->fail('Kho không trả lời thì phải báo lỗi');
+        } catch (S3Exception) {
+            $this->assertLessThan(8, microtime(true) - $startedAt);
+        } finally {
+            Storage::forgetDisk(RecordingStorage::DISK);
+            fclose($silent);
+        }
+    }
+
+    #[Test]
     public function storage_host_is_known_only_when_public_link_is_enabled(): void
     {
         $this->useRemoteDisk();
@@ -209,6 +232,23 @@ final class RecordingStorageTest extends TestCase
             $this->assertSame('OggS-day-du', Storage::disk(RecordingStorage::DISK)->get('2026/12/11/'.$name), 'Lần đẩy trước lỗi thì được đẩy lại');
         }
         $this->assertFileDoesNotExist($dir.'/'.$missing, 'Đẩy lại thành công và đã quá hạn giữ');
+    }
+
+    #[Test]
+    public function longer_copy_in_storage_is_never_replaced_by_a_shorter_local_one(): void
+    {
+        $this->useRemoteDisk();
+        $dir = $this->useTemporaryWorkDir();
+        $name = 'recording-1796996656_9-ab12ab12ab12ab12ab12.ogg';
+        file_put_contents($dir.'/'.$name, 'OggS-ngan');
+        touch($dir.'/'.$name, time() - 3 * 86400);
+        Storage::disk(RecordingStorage::DISK)->put('2026/12/11/'.$name, 'OggS-day-du-ca-cuoc-goi');
+
+        app(RecordingStorage::class)->publish($dir.'/'.$name, $name);
+        $this->artisan('cti:recordings-sync')->assertSuccessful();
+
+        $this->assertSame('OggS-day-du-ca-cuoc-goi', Storage::disk(RecordingStorage::DISK)->get('2026/12/11/'.$name));
+        $this->assertFileDoesNotExist($dir.'/'.$name);
     }
 
     #[Test]

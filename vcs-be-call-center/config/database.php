@@ -108,7 +108,7 @@ return [
 
         // Ba kết nối tổng đài (chỉ đọc), cùng tên kết nối và tên biến môi trường như mibe
         // để chép nguyên giá trị từ .env của mibe sang.
-        // CDR của tổng đài
+        // CDR của tổng đài. Bảng duy nhất CTI được ghi: recording_archive (lệnh cti:recordings-archive, khi kho ghi âm là s3)
         'asteriskcdrdb' => [
             'driver' => 'mariadb',
             'host' => env('DB_HOST_PBX'),

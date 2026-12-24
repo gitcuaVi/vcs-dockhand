@@ -1,5 +1,6 @@
 <?php
 
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
 /*
@@ -28,3 +29,8 @@ Schedule::command('calls:retry-recording-notes')->everyMinute()->withoutOverlapp
 
 // Kho ghi âm S3: đẩy lại file lần trước đẩy lỗi, dọn bản còn sót trên máy chủ khi kho đã có (kho local thì không làm gì)
 Schedule::command('cti:recordings-sync')->hourly()->withoutOverlapping(60);
+
+// Kho ghi âm S3: đẩy mọi bản ghi âm đã xong của tổng đài, đánh dấu để tổng đài được xóa file WAV gốc (kho local thì không làm gì).
+// Phải nằm cuối danh sách: lệnh này dùng hết phần còn lại của phút, các lệnh trên không phải chờ.
+// Chạy ngay trong tiến trình: Schedule::command bỏ mọi thứ lệnh ghi ra, kể cả log khi LOG_CHANNEL=stderr, nên docker logs không thấy cảnh báo
+Schedule::call(static fn (): int => Artisan::call('cti:recordings-archive'))->name('cti:recordings-archive')->everyMinute()->withoutOverlapping(10);

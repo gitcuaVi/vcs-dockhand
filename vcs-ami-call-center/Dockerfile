@@ -519,8 +519,9 @@ RUN wget -q "https://mirror.freepbx.org/modules/packages/freepbx/freepbx-${FREEP
     && rm -f /usr/sbin/policy-rc.d \
     && cd / && rm -rf /usr/src/freepbx* /root/.npm /root/.cache /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
-# 12. Copy startup script and helper synchronizer
+# 12. Copy startup script, helper synchronizer and recording list / cleanup script
 COPY devops/voicecall-sync-env /usr/local/bin/voicecall-sync-env
+COPY devops/voicecall-recordings.php /usr/local/bin/voicecall-recordings.php
 COPY start.sh /start.sh
 RUN chmod +x /usr/local/bin/voicecall-sync-env /start.sh
 

@@ -76,6 +76,8 @@ return [
             'bucket' => env('RECORDING_S3_BUCKET'),
             'endpoint' => env('RECORDING_S3_ENDPOINT'),
             'use_path_style_endpoint' => filter_var(env('RECORDING_S3_PATH_STYLE', false), FILTER_VALIDATE_BOOLEAN),
+            // Giây. Không đặt thì kho không trả lời sẽ treo nhiều phút, kéo theo cả lịch chạy nền
+            'http' => ['connect_timeout' => 5, 'timeout' => 60],
             // true: lưu link thẳng của kho vào DB / Private Note (bucket phải cho đọc công khai từng file)
             'public_link' => filter_var(env('RECORDING_S3_PUBLIC_LINK', false), FILTER_VALIDATE_BOOLEAN),
             // Dùng s3: số ngày giữ bản OGG trên máy chủ app sau khi kho đã có file; 0 = xóa ngay khi dùng xong

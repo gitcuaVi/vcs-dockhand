@@ -25,6 +25,7 @@ voicecall_vcs/
 │       ├── extensions_custom.conf                # Custom ConfBridge, RoundRobin, Barge & AgentQueue dialplans
 │       └── extensions_override_freepbx.conf      # SIP header, recording check & callerid overrides
 └── devops/
+    ├── voicecall-recordings.php                  # Lists finished recordings for cti-backend, deletes old WAV files already on S3
     └── voicecall-sync-env                        # Runtime port & configuration synchronizer
 ```
 
@@ -40,6 +41,7 @@ voicecall_vcs/
 | `HTTP_PORT` | `80` | TCP | FreePBX Web Admin Portal (Apache) |
 | `HTTPS_PORT` | `443` | TCP | Reserved HTTPS port |
 | `RECORDING_PORT` | `881` | TCP | Static call recordings server (`/var/spool/asterisk/monitor`) |
+| `RECORDING_WAV_KEEP_DAYS` | `0` | - | Days to keep original `.wav` / `.WAV` recordings once S3 has them; `0` = never delete |
 | `DB_PORT` | `3306` | TCP | Local MariaDB port (`asterisk` & `asteriskcdrdb`) |
 | `AMI_PORT` | `5038` | TCP | Asterisk Manager Interface (AMI) |
 | `PJSIP_PORT` | `5060` | UDP/TCP | Primary SIP (PJSIP) signaling port |
@@ -118,3 +120,11 @@ make status
    write = system,call,log,verbose,command,agent,user,originate
    ```
 5. **Reproducible Image Build (`AMI-7`)**: Asterisk (`22.11.0`) and `sngrep` (`v1.10.1`) are version-pinned with checksum/commit verification. When building FreePBX 17 in CI/MOP, pass `--build-arg FREEPBX_SHA256=<expected_sha256>` to verify the downloaded archive. Module upgrades must be executed manually per MOP (`fwconsole ma ...`) with `SIGNATURECHECK=1`.
+6. **Recording Archive & WAV Cleanup**: Every minute a cron job lists finished recordings in `asteriskcdrdb.recording_archive`. `cti-backend` (when it stores recordings on S3) pushes each one and marks it `stored`. After the first start of this image, allow the `cti-backend` database user to update that table only:
+   ```bash
+   docker exec voicecall-pbx mysql -u root -e "GRANT UPDATE ON asteriskcdrdb.recording_archive TO '<CTI_DB_USER>'@'<CTI_BACKEND_IP>';"
+   ```
+   With `RECORDING_WAV_KEEP_DAYS` greater than `0`, original `.wav` / `.WAV` files older than that are deleted hourly, but only when marked `stored` with an unchanged size, or when they contain no audio (unanswered calls). Files S3 does not have yet are kept and counted in `docker logs`. Preview without deleting anything:
+   ```bash
+   docker exec voicecall-pbx php /usr/local/bin/voicecall-recordings.php clean --days=10 --dry-run
+   ```
