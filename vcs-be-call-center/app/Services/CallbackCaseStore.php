@@ -271,6 +271,9 @@ class CallbackCaseStore
             return [];
         }
         $dates = array_column($missedCalls, 'calldate');
+        // calldate là giờ của dòng Lịch sử (lúc máy bắt đầu reo), có thể sau last_missed_at (lúc khách bắt đầu gọi, còn nghe lời chào):
+        // lùi mốc đầu để dòng nhỡ cũ nhất của trang không mất trạng thái; cuộc nhỡ vẫn khớp chính xác theo missed_call_ids
+        $from = date('Y-m-d H:i:s', strtotime(min($dates)) - CallReportService::CALL_EDGE_SPAN_SECONDS);
         $columns = array_merge(self::LIST_COLUMNS, ['missed_call_ids']);
 
         $caseByCallId = [];
@@ -280,7 +283,7 @@ class CallbackCaseStore
                 ->where('tenant_id', $tenantId)
                 ->whereIn('phone_key', $chunk)
                 ->where('first_missed_at', '<=', max($dates))
-                ->where('last_missed_at', '>=', min($dates))
+                ->where('last_missed_at', '>=', $from)
                 ->get($columns);
             foreach ($rows as $row) {
                 $case = self::decode($row);
