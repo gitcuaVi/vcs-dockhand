@@ -52,6 +52,25 @@ test('rejects with a RequestError when the host cannot be reached', async functi
     server.close();
     await assert.rejects(requestPromise({ url: url, method: 'get', json: true }), function (e) {
         assert.strictEqual(e.name, 'RequestError');
+        assert.match(e.message, /ECONNREFUSED/);
         return true;
     });
+});
+
+test('never puts the request (Authorization header) in the error', async function () {
+    const { server, url } = await startServer(function (req, res) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 'invalid_credentials' }));
+    });
+    const options = { url: url, method: 'get', json: true, headers: { Authorization: 'Basic FAKE-KEY' } };
+    const hasNoKey = function (e) {
+        assert.ok(!JSON.stringify(e).includes('FAKE-KEY'));
+        return true;
+    };
+    try {
+        await assert.rejects(requestPromise(options), hasNoKey);
+    } finally {
+        server.close();
+    }
+    await assert.rejects(requestPromise(options), hasNoKey);
 });

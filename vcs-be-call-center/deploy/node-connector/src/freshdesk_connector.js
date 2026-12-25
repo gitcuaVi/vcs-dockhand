@@ -1,3 +1,4 @@
+const console = require('./safe-log');
 const express = require('express');
 const router = express.Router();
 const app = express();
@@ -211,12 +212,6 @@ io.sockets.on('connection', function (socket) {
         let flag = true;
         // console.log(data);
         if (typeof data.api_key != 'undefined' && data.api_key != null) {
-            // let fresh = new Freshdesk('https://mjtekdev.freshdesk.com', 'M1BOSmxlQWUyaDFrZU9YQUJXbg==');
-            // fresh.filterContacts('phone=0365002405', function (err, data, extra) {
-            //   console.log(err || data);
-            // });
-
-
             // searchContact({
             //   "object":"call",
             //   "event":"ringing",
@@ -331,7 +326,6 @@ function searchContact(params) {
         let index = arrFreshdesk[key];
         let _baseAPIUrl = index.api_domain;
         let _baseAPIKey = index.api_key;
-        console.log(_baseAPIUrl, _baseAPIKey);
         let phone = (params.value.calltype == 'InboundExtension') ? checkPhoneNumber(params.value.fromnumber) : checkPhoneNumber(params.value.tonumber);
         if (!arrCalling.hasOwnProperty(params.value.callrefid)) {
             arrCalling[params.value.callrefid] = {
@@ -732,7 +726,6 @@ setTimeout(() => {
     //   url: "https://mitek123.freshdesk.com/api/v2/tickets/214/reply",
     //   rejectUnauthorized: false,
     //   headers: {
-    //     "Authorization": "Basic SmZrNndMZFJLMm1kMEZudFRUYlU=",
     //     // "Content-Type": "application/json"
     //     "Content-Type":"multipart/form-data"
     //     // "Content-Type":"application/x-www-form-urlencoded"
@@ -803,7 +796,6 @@ function getListConfigFreshdesk() {
         } else {
 
             arrFreshdeskCustom = body;
-            console.log('arrFreshdeskCustom -====================>', arrFreshdeskCustom);
         }
     })
 }
@@ -1372,7 +1364,7 @@ async function createTicketAbandon(params) {
     try {
         res_searchContact = await apiRequest(options);
     } catch (e) {
-        console.log('Error Search Contact', JSON.stringify(e));
+        console.log('Error Search Contact', e.message);
     }
     if (res_searchContact.length == 0) {
         console.log('==================>>>>>>> STEP 2: SEARCH CONTACT EMPTY ---> CREATE NEW CONTACT ', phone);
@@ -1392,7 +1384,7 @@ async function createTicketAbandon(params) {
             outputTicket['name'] = res_createContact.first_name;
             outputTicket['requester_id'] = res_createContact.id;
         } catch (e2) {
-            console.log('Error Create Contact', JSON.stringify(e2));
+            console.log('Error Create Contact', e2.message);
         }
     } else {
         console.log('==================>>>>>>> STEP 2: EXISTED CONTACT ---> SKIP CREATE CONTACT ', phone);
@@ -1427,11 +1419,11 @@ async function createTicketAbandon(params) {
                 console.log('ADD VOICE MAIL RECORDING TO TICKET SUCCESS', res_createTicket.id);
                 console.log(JSON.stringify(res_updateTicket));
             } catch (e4) {
-                console.log('ERROR ADD VOICE MAIL RECORDING TO TICKET ---->', JSON.stringify(e4));
+                console.log('ERROR ADD VOICE MAIL RECORDING TO TICKET ---->', e4.message);
             }
         }
     } catch (e3) {
-        console.log('Error Create Ticket', JSON.stringify(e3));
+        console.log('Error Create Ticket', e3.message);
     }
     // requestpost(options, function (err, res, body) {
     //   if (err) {
@@ -1529,7 +1521,7 @@ async function createTicketOutboudMissCall(params) {
     try {
         res_searchContact = await apiRequest(options);
     } catch (e) {
-        console.log('Error Search Contact', JSON.stringify(e));
+        console.log('Error Search Contact', e.message);
     }
     if (res_searchContact.length == 0) {
         console.log('==================>>>>>>> STEP 2: SEARCH CONTACT EMPTY ---> CREATE NEW CONTACT ', phone);
@@ -1549,7 +1541,7 @@ async function createTicketOutboudMissCall(params) {
             outputTicket['name'] = res_createContact.first_name;
             outputTicket['requester_id'] = res_createContact.id;
         } catch (e2) {
-            console.log('Error Create Contact', JSON.stringify(e2));
+            console.log('Error Create Contact', e2.message);
         }
     } else {
         console.log('==================>>>>>>> STEP 2: EXISTED CONTACT ---> SKIP CREATE CONTACT ', phone);
@@ -1575,7 +1567,7 @@ async function createTicketOutboudMissCall(params) {
         console.log(JSON.stringify(res_createTicket));
         console.log('___________________________________________________________________');
     } catch (e3) {
-        console.log('Error Create Ticket', JSON.stringify(e3));
+        console.log('Error Create Ticket', e3.message);
     }
     // requestpost(options, function (err, res, body) {
     //   if (err) {

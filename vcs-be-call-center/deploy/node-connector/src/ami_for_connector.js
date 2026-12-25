@@ -1,3 +1,4 @@
+const console = require('./safe-log');
 const express = require('express');
 const router = express.Router();
 const app = express();
@@ -2140,7 +2141,9 @@ function getWebhookInfo() {
                 }
 
             });
-            console.log(arrWebhook);
+            Object.keys(arrWebhook).forEach(function (name) {
+                console.log('Webhook config loaded:', name, 'extensions', arrWebhook[name].extensions.join(','), 'queues', arrWebhook[name].queues.join(','));
+            });
             connDB.end(function (err) {
                 if (err) console.log('Error EndConnect DB', err);
             });
@@ -2206,7 +2209,7 @@ function pushCallLog(webhook_select, uniqueid) {
             url += option;
             if (url != "") {
                 if (arrDialState[uniqueid]['extension'] == '1007') {
-                    console.log(url);
+                    console.log(url.split('?')[0]);
                 } else {
                     console.log('--- Completed: ' + getTimeFormat(new Date()) + ' - > ' + arrDialState[uniqueid]['extension'] + ' ' + arrDialState[uniqueid]['calltype'] + ' ' + arrDialState[uniqueid]['phone'] + ' ---');
                     sendGetRequest(url, method);
@@ -2228,7 +2231,7 @@ function pushCallLog(webhook_select, uniqueid) {
 function sendGetRequest(url, method) {
     let request = require('@cypress/request');
     if (method == 'GET') {
-        console.log('*** ' + getTimeFormat(new Date()) + ' | ' + url)
+        console.log('*** ' + getTimeFormat(new Date()) + ' | ' + url.split('?')[0])
         request.get(url, function (err, res, body) {
             if (err) console.log('Error', err);
             else console.log(body); console.log('----------------------------');

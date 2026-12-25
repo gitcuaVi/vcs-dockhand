@@ -120,7 +120,7 @@ make status
    write = system,call,log,verbose,command,agent,user,originate
    ```
 5. **Reproducible Image Build (`AMI-7`)**: Asterisk (`22.11.0`) and `sngrep` (`v1.10.1`) are version-pinned with checksum/commit verification. When building FreePBX 17 in CI/MOP, pass `--build-arg FREEPBX_SHA256=<expected_sha256>` to verify the downloaded archive. Module upgrades must be executed manually per MOP (`fwconsole ma ...`) with `SIGNATURECHECK=1`.
-6. **Recording Archive & WAV Cleanup**: Every minute a cron job lists finished recordings in `asteriskcdrdb.recording_archive`. `cti-backend` (when it stores recordings on S3) pushes each one and marks it `stored`. After the first start of this image, allow the `cti-backend` database user to update that table only:
+6. **Recording Archive & WAV Cleanup (`AMI-10`)**: Every minute a cron job lists finished recordings in `asteriskcdrdb.recording_archive`, using its own MariaDB account `voicecall_recordings`. That account can only use this table; `start.sh` gives it a new random password on every start (`/run/voicecall-recordings.key`, readable by root only). `cti-backend` (when it stores recordings on S3) pushes each one and marks it `stored`. After the first start of this image, allow the `cti-backend` database user to update that table only:
    ```bash
    docker exec voicecall-pbx mysql -u root -e "GRANT UPDATE ON asteriskcdrdb.recording_archive TO '<CTI_DB_USER>'@'<CTI_BACKEND_IP>';"
    ```

@@ -779,6 +779,15 @@ CREATE TABLE IF NOT EXISTS \`asteriskcdrdb\`.\`recording_archive\` (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 " || echo "[WARNING] Could not create asteriskcdrdb.recording_archive: recordings will not be pushed to S3 and no WAV file will be deleted."
 
+# Tài khoản CSDL riêng của voicecall-recordings.php, chỉ dùng được bảng trên (AMI-10).
+# Mật khẩu tạo mới mỗi lần khởi động, nằm trong file chỉ root đọc được
+RECORDINGS_DB_PASS=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
+(umask 077 && printf '%s\n' "${RECORDINGS_DB_PASS}" > /run/voicecall-recordings.key)
+mysql -u root <<SQL || echo "[WARNING] Could not create the database account of voicecall-recordings.php: recordings will not be pushed to S3 and no WAV file will be deleted."
+CREATE OR REPLACE USER 'voicecall_recordings'@'localhost' IDENTIFIED BY '${RECORDINGS_DB_PASS}';
+GRANT SELECT, INSERT, UPDATE, DELETE ON asteriskcdrdb.recording_archive TO 'voicecall_recordings'@'localhost';
+SQL
+
 # Lịch chạy của danh sách ghi âm; RECORDING_WAV_KEEP_DAYS=0 thì không có dòng clean nên không file nào bị xóa
 RECORDINGS_SCRIPT=/usr/local/bin/voicecall-recordings.php
 RECORDINGS_CRON=/etc/cron.d/voicecall-recordings

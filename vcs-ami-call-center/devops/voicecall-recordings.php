@@ -29,6 +29,21 @@ const EMPTY_WAV_BYTES = 60;
 const SECONDS_PER_DAY = 86400;
 const BYTES_PER_MB = 1048576;
 
+/** Tài khoản chỉ dùng được bảng recording_archive. start.sh tạo mật khẩu mới mỗi lần khởi động và ghi vào DB_KEY_FILE */
+const DB_DSN = 'mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=asteriskcdrdb;charset=utf8mb4';
+const DB_USER = 'voicecall_recordings';
+const DB_KEY_FILE = '/run/voicecall-recordings.key';
+
+function connect(): PDO
+{
+    $key = is_readable(DB_KEY_FILE) ? trim((string) file_get_contents(DB_KEY_FILE)) : '';
+    if ($key === '') {
+        throw new RuntimeException('cannot read '.DB_KEY_FILE.' (written by start.sh, readable by root only)');
+    }
+
+    return new PDO(DB_DSN, DB_USER, $key, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+}
+
 /**
  * File ghi âm chính trên đĩa (không kể file tiếng riêng từng bên _in / _out).
  *
@@ -171,9 +186,7 @@ function main(array $arguments): int
         return 0; // lượt trước chưa chạy xong
     }
     try {
-        $database = new PDO('mysql:unix_socket=/run/mysqld/mysqld.sock;dbname=asteriskcdrdb;charset=utf8mb4', 'root', '', [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-        ]);
+        $database = connect();
         $command === 'scan' ? scan($database) : clean($database, $days, in_array('--dry-run', $arguments, true));
     } catch (Throwable $e) {
         echo "[Recordings] ERROR: {$command} failed: {$e->getMessage()}\n";
