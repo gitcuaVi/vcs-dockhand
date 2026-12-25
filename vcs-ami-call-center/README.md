@@ -23,7 +23,7 @@ voicecall_vcs/
 ├── config/
 │   └── asterisk/
 │       ├── extensions_custom.conf                # Custom ConfBridge, RoundRobin, Barge & AgentQueue dialplans
-│       └── extensions_override_freepbx.conf      # SIP header, recording check & callerid overrides
+│       └── extensions_override_freepbx.conf      # SIP header, recording check & callerid overrides, 45s ring limit for blind transfers
 └── devops/
     ├── voicecall-recordings.php                  # Lists finished recordings for cti-backend, deletes old WAV files already on S3
     └── voicecall-sync-env                        # Runtime port & configuration synchronizer
