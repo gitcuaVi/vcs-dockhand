@@ -650,6 +650,9 @@ class CallTicketController extends Controller
         try {
             $existing = CallTicketAssociation::where('call_uniqueid', $uniqueId)->lockForUpdate()->first();
             $isReassign = ($existing && ! empty($existing->ticket_id) && (string) $existing->ticket_id !== (string) $ticketId);
+            // Mã Note đang lưu thuộc Ticket đang gán (hoặc vừa gỡ); sang Ticket khác thì Ticket mới phải có Note riêng
+            $hasNoteOnOtherTicket = $existing && ! empty($existing->freshdesk_note_id)
+                && (string) ($existing->ticket_id ?: $existing->previous_ticket_id) !== (string) $ticketId;
 
             $data = [
                 'ticket_id' => (string) $ticketId,
@@ -678,6 +681,9 @@ class CallTicketController extends Controller
                 $data['previous_ticket_id'] = $existing->ticket_id;
                 $data['reassign_reason'] = $request->input('reason', 'Đổi vé gán nhầm');
                 $data['reassigned_by'] = $request->input('reassigned_by', 'Agent');
+            }
+            if ($hasNoteOnOtherTicket) {
+                $data['freshdesk_note_id'] = null;
             }
 
             $record = CallTicketAssociation::updateOrCreate(
@@ -1055,6 +1061,8 @@ class CallTicketController extends Controller
                     'agent_name' => $request->input('agent_name'),
                     'duration_seconds' => (int) $request->input('duration_seconds', 0),
                     'recording_url' => ($existing && ! empty($existing->recording_url)) ? $existing->recording_url : null,
+                    // Cuộc đã gỡ khỏi Ticket cũ: mã Note cũ không thuộc Ticket vừa tạo
+                    'freshdesk_note_id' => null,
                     'status' => 'assigned',
                 ]
             );
