@@ -3,15 +3,15 @@ const express = require('express');
 const router = express.Router();
 const app = express();
 require('dotenv').config();
+const { requireInternalKey, refuseUnknownRoute, protectSockets } = require('./access-guard');
+const { onOwnExtension } = require('./extension-gate');
+const { isTicketId } = require('./pbx-input');
 require('events').EventEmitter.defaultMaxListeners = Infinity;
 var mysql = require('mysql');
 var bodyParser = require('body-parser');
-var moment = require('moment');
 // Same output as the former 'btoa' package (it was only installed transitively via ari-client)
 var btoa = function (str) { return Buffer.from(String(str), 'binary').toString('base64'); };
 var tls = require('tls');
-var fs = require('fs');
-const dirFileTMP = 'freshdesk-tmp';
 var http = require('http');
 var port = process.env.SOCKET_FRESHDESK_PORT;
 var server = require('http').createServer(app).listen(port, function () {
@@ -22,36 +22,25 @@ var arrFreshdesk = [];
 var arrCalling = [];
 var arrClick2call = [];
 var Freshdesk = null;
-// allowEIO3: the Freshdesk app still loads the socket.io 2.x browser client
-var io = require('socket.io')(server, { pingTimeout: 13000, allowEIO3: true });
+var io = require('socket.io')(server, { pingTimeout: 13000 });
+protectSockets(io, process.env.CTI_JWT_SECRET, ['userConnectv2', 'agentClick2call', 'logout']);
 app.use('/', router);
-app.use(bodyParser.json()); // support json encoded bodies
-app.use(bodyParser.urlencoded({ extended: true }));
-app.use(express.static('assets'));
-app.use(function (req, res, next) {
-
-    // Website you wish to allow to connect
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS, PUT, PATCH, DELETE');
-
-    // Request headers you wish to allow
-    res.setHeader('Access-Control-Allow-Headers', 'X-Requested-With,content-type');
-    // res.setHeader('Access-Control-Allow-Credentials', true);
-    next();
-});
 app.get('/', function (req, res) {
     console.log('----');
     res.send("Socket on");
 });
+// Every other route is for cti-backend and ami_for_connector only
+app.use(requireInternalKey(process.env.API_KEY_INTERNAL));
+app.use(bodyParser.json()); // support json encoded bodies
+app.use(bodyParser.urlencoded({ extended: true }));
 var listAgentConnect = [];
-app.get('/getlistagentconnect', function (req, res) {
-    console.log(listAgentConnect);
-    res.send({ data: JSON.stringify(listAgentConnect), code: 200 });
-})
 app.post('/call', async function (req, res) {
     // console.log(listAgentConnect);
     let params = req.body;
-    // console.log()
+    if (!params || params.value === null || typeof params.value !== 'object') {
+        res.status(400).send({ "message": "value is missing", "code": 400 });
+        return;
+    }
     params.value.connector_server = 'voice_server_1';
     res.send({ "message": "ok", "code": 200 });
     if (params.event == 'AgentStatus') {
@@ -83,104 +72,10 @@ app.post('/call', async function (req, res) {
             customFreshdeskTPlus(params);
         } else {
             console.log(JSON.stringify(params));
-            let key = params.value.extension + '-' + params.value.connector_server;
             if (params.value.calltype == 'InboundExtension') {
                 params.value.fromnumber = checkPhoneNumber(params.value.fromnumber);
             } else {
                 params.value.tonumber = checkPhoneNumber(params.value.tonumber);
-            }
-            if (params.event == 'ringing') {
-                searchContact(params);
-            }
-            else if (params.event == 'answered') {
-                // if(params.value.calltype == 'InboundExtension'){
-                setTimeout(() => {
-                    if (arrClick2call.hasOwnProperty(params.value.extension + '-' + params.value.tonumber)) {
-                        arrCalling[params.value.callrefid]['ticketId'] = arrClick2call[params.value.extension + '-' + params.value.tonumber]['ticketId'];
-                        console.log("AGENT CLICK TO CALL ON TICKET ---> NOT CREATE TICKET!!!");
-                    } else if (typeof params.value.ticketid != 'undefined') {
-                        console.log("AGENT CLICK TO CALL ON TICKET ---> NOT CREATE TICKET!!!");
-                        if (!arrCalling.hasOwnProperty(params.value.callrefid)) {
-                            arrCalling[params.value.callrefid] = {
-                                contactId: null,
-                                phone: phone,
-                                extension: params.value.extension,
-                                contactName: null,
-                                ticketId: params.value.ticketid,
-                            }
-                        } else {
-                            arrCalling[params.value.callrefid]['ticketId'] = params.value.ticketid;
-                        }
-                    } else {
-                        if (params.value.connector_server == 'voice_server_1') {
-                            if (params.value.calltype == 'InboundExtension') {
-                                let isContact = arrCalling.hasOwnProperty(params.value.callrefid) && arrCalling[params.value.callrefid]['contactId'] != null ? true : false;
-                                createTicket(params, isContact);
-                            }
-                        } else {
-                            let isContact = arrCalling.hasOwnProperty(params.value.callrefid) && arrCalling[params.value.callrefid]['contactId'] != null ? true : false;
-                            createTicket(params, isContact);
-                        }
-
-                    }
-                }, 1000);
-                // }
-            }
-            else if (params.event == 'hangup') {
-                if (params.value.status == 'no_answered' && params.value.calltype == 'OutboundExtension') {
-                    setTimeout(() => {
-                        if (arrClick2call.hasOwnProperty(params.value.extension + '-' + params.value.tonumber)) {
-                            arrCalling[params.value.callrefid]['ticketId'] = arrClick2call[params.value.extension + '-' + params.value.tonumber]['ticketId'];
-                            console.log("AGENT CLICK TO CALL ON TICKET ---> NOT CREATE TICKET!!!");
-                        } else if (typeof params.value.ticketid != 'undefined') {
-                            console.log("AGENT CLICK TO CALL ON TICKET ---> NOT CREATE TICKET!!!");
-                            if (!arrCalling.hasOwnProperty(params.value.callrefid)) {
-                                arrCalling[params.value.callrefid] = {
-                                    contactId: null,
-                                    phone: phone,
-                                    extension: params.value.extension,
-                                    contactName: null,
-                                    ticketId: params.value.ticketid,
-                                }
-                            } else {
-                                arrCalling[params.value.callrefid]['ticketId'] = params.value.ticketid;
-                            }
-                        } else {
-                            if (params.value.connector_server == 'voice_server_1') {
-                                if (params.value.calltype == 'InboundExtension') {
-                                    let isContact = arrCalling.hasOwnProperty(params.value.callrefid) && arrCalling[params.value.callrefid]['contactId'] != null ? true : false;
-                                    createTicket(params, isContact);
-                                }
-                            } else {
-                                let isContact = arrCalling.hasOwnProperty(params.value.callrefid) && arrCalling[params.value.callrefid]['contactId'] != null ? true : false;
-                                createTicket(params, isContact);
-                            }
-
-                        }
-                    }, 1000);
-                }
-            }
-            else if (params.event == 'completed') {
-                // if(params.value.calltype == 'InboundExtension'){
-                setTimeout(() => {
-                    if (typeof params.value.recording_name != 'undefined') {
-                        // makeAttachFile(params.value.recording_name.replace('WAV','ogg') ,params.value.recording_file,params);
-                        // makeAttachFile(params.value.recording_name ,params.value.recording_url,params);
-                        updateTicketAttachment(params);
-                    } else {
-                        updateTicket(params);
-                    }
-
-                    // updateTicket(params);
-                }, 1000)
-                // }
-            } else if (params.event == 'misscall') {
-                if (params.value.calltype == 'OutboundExtension') {
-                    setTimeout(() => {
-                        updateTicket(params);
-                    }, 1000)
-                }
-                // delete arrCalling[params.value.callrefid];
             }
         }
         console.log('--- ', params.event, params.value.calltype, 'from', params.value.fromnumber, 'to', params.value.tonumber);
@@ -204,80 +99,33 @@ app.get('/reload-config', function (req, res) {
 io.sockets.on('connection', function (socket) {
     console.log('***' + getTimeFormat(new Date()) + '----- Client connect ' + socket.id + '-----------');
     socket.emit('connected', { message: 'connected socket', code: 200 });
-    // io.sockets.connected[socket.id].emit('connected', { message: 'connected socket', code: 200 });
-    socket.on('ticket_clicktocall', function (data) {
-
-    });
-    socket.on('userConnectv2', async function (data) {
-        let flag = true;
-        // console.log(data);
-        if (typeof data.api_key != 'undefined' && data.api_key != null) {
-            // searchContact({
-            //   "object":"call",
-            //   "event":"ringing",
-            //   "value":{
-            //     "calltype":"InboundExtension",
-            //     "connector_server":"voice_server_1",
-            //     "extension":"3030",
-            //     "fromnumber":"0365002405",
-            //     "tonumber":"3030",
-            //     "callrefid":"5454545454.1234",
-            //     "agentId":"665001",
-            //     "queue":"23050",
-            //     "did":"19001238"
-            //   }
-            // });
-            // arrFreshdesk[data.connector_server+'-'+data.extension]['freshdesk'].filterContacts('phone=0365002405', function (err, data, extra) {
-            //   console.log(err || data);
-            // });
-
-            // console.log(arrFreshdesk[data.connector_server+'-'+data.extension]);
-        }
-        if (typeof data.extension === 'undefined' || data.extension == null || data.extension == "") {
-            socket.emit('room', { message: 'Invalid parameters', code: 402 });
-            return;
-        }
-        if (typeof data.connector_server === 'undefined') {
+    // The account of the token decides which extension a client can use; the Freshdesk address and key it sends are ignored
+    onOwnExtension(socket, 'userConnectv2', function (data) {
+        if (!socket.connected) return;
+        if (typeof data.connector_server !== 'string') {
             socket.emit('room', { message: 'Invalid parameters', code: 402 });
             return;
         }
         let key = data.extension + '-' + data.connector_server;
         listAgentConnect[key] = [socket.id];
-        arrFreshdesk[data.extension + '-' + data.connector_server] = {
+        arrFreshdesk[key] = {
             user_id: data.freshdesk_user_id,
-            user_name: data.freshdesk_user_name,
-            api_domain: data.api_domain,
-            api_key: data.api_key,
-            queues_config: data.queues_config || {}
+            user_name: data.freshdesk_user_name
         }
-        // if (!listAgentConnect.hasOwnProperty(key)) {
-        //   listAgentConnect[key] = [socket.id];
-        // }
-        // else {
-        //   listAgentConnect[key].push(socket.id);
-        // }
-        if (flag) {
-            console.log('* ' + getTimeFormat(new Date()) + ' | Agent ' + data.extension + ' logged in' + 'socketID ' + socket.id);
-            // console.log(listAgentConnect);
-            emitData(listAgentConnect[key], { message: 'Agent connected in room', code: 200 }, 'room');
-        }
-        else {
-            if (socket.connected) {
-                socket.emit('room', { message: 'Invalid parameters', code: 402 });
-            }
-        }
+        console.log('* ' + getTimeFormat(new Date()) + ' | Agent ' + data.extension + ' logged in' + 'socketID ' + socket.id);
+        emitData(listAgentConnect[key], { message: 'Agent connected in room', code: 200 }, 'room');
+    }, function () {
+        socket.emit('room', { message: 'Extension is not assigned to this account', code: 403 });
     })
-    socket.on('agentClick2call', function (data) {
-        console.log('*** ' + getTimeFormat(new Date()) + ' | ' + data.extension, 'click2call to', replacePhone(data.phone));
-        if (data.ticketId != null) {
+    onOwnExtension(socket, 'agentClick2call', function (data) {
+        let phone = replacePhone(String(data.phone));
+        console.log('*** ' + getTimeFormat(new Date()) + ' | ' + data.extension, 'click2call to', phone);
+        if (isTicketId(data.ticketId)) {
             console.log('AGENT', data.extension, 'CLICKTOCALL WITH TICKETID:', data.ticketId);
-            arrClick2call[data.extension + '-' + replacePhone(data.phone)] = { ticketId: data.ticketId };
+            arrClick2call[data.extension + '-' + phone] = { ticketId: data.ticketId };
         }
 
     })
-    socket.on('click2callInfo', function (data) {
-        arrClick2call[data.extension + '-' + replacePhone(data.phone)] = { ticketId: data.ticketId };
-    });
     socket.on('disconnect', function (data) {
         Object.keys(listAgentConnect).forEach(listSocket => {
             if (listAgentConnect[listSocket].indexOf(socket.id) > -1) {
@@ -285,11 +133,7 @@ io.sockets.on('connection', function (socket) {
             }
         });
     })
-    socket.on('logData', function (data) {
-        console.log('logData');
-        logData(data);
-    })
-    socket.on('logout', function (data) {
+    onOwnExtension(socket, 'logout', function (data) {
         let key = data.extension + '-' + data.connector_server;
         if (listAgentConnect.hasOwnProperty(key)) delete listAgentConnect[key];
         console.log('* ' + getTimeFormat(new Date()) + ' | Agent ' + data.extension + ' logged out');
@@ -320,335 +164,6 @@ function getTimeFormat(today) {
     return formatTime(today.getHours()) + ':' + formatTime(today.getMinutes()) + ' ' + formatTime(today.getDate()) + "-" + formatTime(today.getMonth() + 1) + "-" + formatTime(today.getFullYear());
 }
 
-function searchContact(params) {
-    let key = params.value.extension + '-' + params.value.connector_server;
-    if (arrFreshdesk.hasOwnProperty(key)) {
-        let index = arrFreshdesk[key];
-        let _baseAPIUrl = index.api_domain;
-        let _baseAPIKey = index.api_key;
-        let phone = (params.value.calltype == 'InboundExtension') ? checkPhoneNumber(params.value.fromnumber) : checkPhoneNumber(params.value.tonumber);
-        if (!arrCalling.hasOwnProperty(params.value.callrefid)) {
-            arrCalling[params.value.callrefid] = {
-                contactId: null,
-                phone: phone,
-                extension: params.value.extension,
-                contactName: null,
-                ticketId: null,
-            }
-        }
-        let options = {
-            method: 'get',
-            body: {
-            },
-            json: true,
-            url: _baseAPIUrl + "api/v2/contacts?phone=" + phone,
-            rejectUnauthorized: false,
-            headers: {
-                "Authorization": "Basic " + _baseAPIKey,
-                "Content-Type": "application/json"
-            }
-        }
-        let requestpost = require('@cypress/request');
-        requestpost(options, function (err, res, body) {
-            if (err) {
-                console.log('ERROR SEARCH CONTACT ---->', phone, err);
-            } else {
-                // console.log(res);
-                let contactName = null;
-                let contactId = null;
-                console.log('REQUEST SEARCH CONTACT SUCCESS', body);
-                if (typeof body != 'undefined' && body != null && body.length > 0) {
-                    let data = body[0];
-                    contactName = data.name;
-                    contactId = data.id;
-                    console.log('RESPONSE SEARCH CONTACT ---->', data.name, phone);
-                } else {
-                    console.log('RESPONSE SEARCH CONTACT ----> NULL', phone, body);
-                }
-                if (arrCalling.hasOwnProperty(params.value.callrefid)) {
-                    arrCalling[params.value.callrefid].contactId = contactId;
-                    arrCalling[params.value.callrefid].contactName = contactName;
-                    params.value.contactName = contactName;
-                    emitData(listAgentConnect[key], encodeDataToClient(params), 'ringing2');
-                } else {
-                    console.log('ERROR SEARCH CONTACT ----> NOT FOUND CALLID', params.value.callrefid);
-                }
-
-            }
-        })
-    }
-}
-function createTicket(params, isContact) {
-    let key = params.value.extension + '-' + params.value.connector_server;
-    let index = arrFreshdesk[key];
-    let flag = false;
-    if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
-        let _baseAPIUrl = index.api_domain,
-            _baseAPIKey = index.api_key,
-            requestpost = require('@cypress/request');
-        if (isContact) {
-            console.log("Có contact -> Tạo ticket");
-            flag = true;
-            let contactName = arrCalling[params.value.callrefid]['contactName'];
-            // let subject = (params.value.calltype == 'OutboundExtension') ? 'Cuộc gọi đi - từ ' + params.value.extension + ' đến ' + contactName : 'Cuộc gọi vào - từ ' + contactName + ' đến ' + params.value.extension,
-            let subject = (params.value.calltype == 'OutboundExtension') ? 'Outbound Call - From ' + params.value.extension + ' To ' + contactName : 'Inbound Call - from ' + contactName + ' to ' + params.value.extension,
-                output = {
-                    subject: subject,
-                    status: 2,
-                    priority: 1,
-                    description: subject,
-                    responder_id: parseInt(index.user_id),
-                    name: arrCalling[params.value.callrefid]['contactName'],
-                    phone: arrCalling[params.value.callrefid]['phone'],
-                    tags: ['CTI'],
-                    source: 3
-                };
-            output['name'] = arrCalling[params.value.callrefid]['contactName'];
-            output['requester_id'] = parseInt(arrCalling[params.value.callrefid]['contactId']);
-            let options = {
-                method: 'post',
-                body: output,
-                json: true,
-                url: _baseAPIUrl + "api/v2/tickets",
-                rejectUnauthorized: false,
-                headers: {
-                    "Authorization": "Basic " + _baseAPIKey,
-                    "Content-Type": "application/json"
-                }
-            }
-            console.log(output);
-            requestpost(options, function (err, res, body) {
-                if (err) {
-                    console.log('ERROR CREATE TICKET ---->', params.value.extension, err);
-                } else {
-                    console.log(JSON.parse(JSON.stringify(body)));
-                    console.log('CREATE TICKET SUCCESS: TICKET ID ', body['id']);
-                    arrCalling[params.value.callrefid]['ticketId'] = body['id'];
-                    console.log({ status: 'success', message: 'Phiếu #' + body['id'] + ' vừa được tạo bởi CTI' }, 'messageBox' + index.user_id);
-                    // emitData(listAgentConnect[key], encodeDataToClient({status:'success',message:'Phiếu #'+body['id']+' vừa được tạo bởi CTI'}), 'messageBox'+index.user_id);
-                    emitData(listAgentConnect[key], encodeDataToClient({ status: 'success', message: 'Ticket #' + body['id'] + ' was just created by CTI' }), 'messageBox' + index.user_id);
-                    emitData(listAgentConnect[key], encodeDataToClient({ status: 'success', message: body['id'] }), 'ticketBox' + index.user_id);
-                }
-            });
-        }
-        else {
-            console.log("Chưa có contact -> Tạo contact -> Tạo ticket");
-            // let contactName = 'Chưa xác định ('+arrCalling[params.value.callrefid]['phone']+')';
-            let contactName = 'Unknown (' + arrCalling[params.value.callrefid]['phone'] + ')';
-            outputContact = {
-                name: contactName,
-                email: arrCalling[params.value.callrefid]['phone'] + '@freshdesk.com',
-                phone: arrCalling[params.value.callrefid]['phone'],
-                mobile: arrCalling[params.value.callrefid]['phone']
-            };
-            let optionsContact = {
-                method: 'post',
-                body: outputContact,
-                json: true,
-                url: _baseAPIUrl + "api/v2/contacts",
-                rejectUnauthorized: false,
-                headers: {
-                    "Authorization": "Basic " + _baseAPIKey,
-                    "Content-Type": "application/json"
-                }
-            }
-            requestpost(optionsContact, function (err, res, body) {
-                if (err) {
-                    console.log('ERROR CREATE CONTACT ---->', arrCalling[params.value.callrefid]['phone'], err);
-                } else {
-                    console.log('CREATE CONTACT SUCCESS:', JSON.stringify(body));
-                    arrCalling[params.value.callrefid]['contactId'] = body.id;
-                    arrCalling[params.value.callrefid]['contactName'] = contactName;
-                    createTicket(params, true);
-                }
-            });
-        }
-        // if(arrCalling[params.value.callrefid]['contactId'] != null){ // tồn tại contact: tạo ticket
-
-
-        // }
-        // else{ // chưa tồn tại contact
-
-        // }
-
-    }
-}
-function updateTicket(params) {
-    let key = params.value.extension + '-' + params.value.connector_server;
-    let index = arrFreshdesk[key];
-    if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
-        if (arrCalling[params.value.callrefid]['ticketId'] != null) {
-
-            let requestpost = require('@cypress/request'),
-                _baseAPIUrl = index.api_domain,
-                _baseAPIKey = index.api_key,
-                // subject = "<div><p>"+"<h4><u>Chi tiết cuộc gọi</u></h4>"+"<b>Số gọi</b> : "+params.value.fromnumber+"<br/>"+"<b>Số nhận</b> : "+params.value.tonumber;
-                subject = "<div><p>" + "<h4><u>Call details</u></h4>" + "<b>Caller</b> : " + params.value.fromnumber + "<br/>" + "<b>Called</b> : " + params.value.tonumber;
-            if (params.value.calltype == 'InboundExtension') {
-                // let qName = arrFreshdesk[key]['queues_config']
-                let qName = arrFreshdesk[key]['queues_config'].hasOwnProperty(params.value.queue.toString()) ? arrFreshdesk[key]['queues_config'][params.value.queue.toString()] + ' (' + params.value.queue + ')' : params.value.queue;
-                subject += "<br/>" + "<b>Inbound queue</b> : " + qName + "<br/>" + "<b>DID</b> : " + params.value.did;
-            }
-            subject += "<br/>" + "<b>Call status</b> : " + params.value.status + "<br/>" + "<b>Talk time</b> : " + params.value.billsec + " seconds<br/>" + "</p></div>";
-            if (params.value.status == "ANSWERED") {
-                subject += "<div>" + "<h5>Recording</h5>" + "<audio controls='controls' id='file-record-call'><source src='" + params.value.recording_file + "' type='audio/wav'></audio></div>"
-            }
-            // let fileName = params.value.recording_name.replace('WAV','ogg');
-            setTimeout(() => {
-                let output = {
-                    "body": subject,
-                    "user_id": parseInt(index.user_id),
-                    "private": true,
-                    // "attachments[]": {
-                    //     "value": fs.createReadStream(`${dirFileTMP}/${fileName}`),
-                    //     "options":{
-                    //       'filename': fileName,
-                    //       'contentType': 'audio/ogg'
-                    //     }
-                    // }
-                };
-                // console.log(output);
-                // console.log(output.attachments[0].content);
-                let options = {
-                    method: 'post',
-                    body: (output),
-                    // 'formData': {
-                    //   'body': subject,
-                    //   'user_id': parseInt(index.user_id),
-                    //   // 'private': true,  
-                    //   'attachments[]': {
-                    //       'value': fs.createReadStream(`${dirFileTMP}/${fileName}`),
-                    //       'options':{
-                    //         'filename': fileName,
-                    //         'contentType': 'audio/ogg'
-                    //       }
-                    //   }
-                    // },
-                    json: true,
-                    url: _baseAPIUrl + "api/v2/tickets/" + arrCalling[params.value.callrefid]['ticketId'] + "/notes",
-                    rejectUnauthorized: false,
-                    headers: {
-                        "Authorization": "Basic " + _baseAPIKey,
-                        "Content-Type": "application/json",
-                        // "Content-Type":"multipart/form-data"
-                    }
-                }
-                try {
-                    requestpost(options, function (err, res, body) {
-                        if (err) {
-                            console.log('ERROR UPDATE TICKET ---->', params.value.extension, err);
-                        } else {
-                            console.log(body);
-                            console.log('UPDATE TICKET SUCCESS', arrCalling[params.value.callrefid]['ticketId']);
-                            // emitData(listAgentConnect[key], encodeDataToClient({status:'success',message:'Phiếu #'+arrCalling[params.value.callrefid]['ticketId']+' vừa được cập nhật bởi CTI'}), 'messageBox'+index.user_id);
-                            emitData(listAgentConnect[key], encodeDataToClient({ status: 'success', message: 'Ticket #' + arrCalling[params.value.callrefid]['ticketId'] + ' was just updated by CTI' }), 'messageBox' + index.user_id);
-                            setTimeout(() => {
-                                delete arrCalling[params.value.callrefid];
-                                if (arrClick2call.hasOwnProperty(params.value.extension + '-' + params.value.tonumber)) delete arrClick2call[params.value.extension + '-' + params.value.tonumber];
-                            }, 500)
-                        }
-                    });
-                } catch (err) {
-                    console.log(err);
-                }
-
-            }, 1000);
-
-
-        } else {
-            console.log('CAN NOT UPDATE TICET: NOT FOUND TICKETID');
-        }
-    }
-}
-function updateTicketAttachment(params) {
-    let key = params.value.extension + '-' + params.value.connector_server;
-    let index = arrFreshdesk[key];
-    if (arrFreshdesk.hasOwnProperty(key) && arrCalling.hasOwnProperty(params.value.callrefid)) {
-        if (arrCalling[params.value.callrefid]['ticketId'] != null) {
-
-            let requestpost = require('@cypress/request'),
-                _baseAPIUrl = index.api_domain,
-                _baseAPIKey = index.api_key,
-                // subject = "<div><p>"+"<h4><u>Chi tiết cuộc gọi</u></h4>"+"<b>Số gọi</b> : "+params.value.fromnumber+"<br/>"+"<b>Số nhận</b> : "+params.value.tonumber;
-                subject = "<div><p>" + "<h4><u>Call details</u></h4>" + "<b>Caller</b> : " + params.value.fromnumber + "<br/>" + "<b>Called</b> : " + params.value.tonumber;
-            if (params.value.calltype == 'InboundExtension') {
-                // let qName = arrFreshdesk[key]['queues_config']
-                let qName = arrFreshdesk[key]['queues_config'].hasOwnProperty(params.value.queue.toString()) ? arrFreshdesk[key]['queues_config'][params.value.queue.toString()] + ' (' + params.value.queue + ')' : params.value.queue;
-                subject += "<br/>" + "<b>Inbound queue</b> : " + qName + "<br/>" + "<b>DID</b> : " + params.value.did;
-            }
-            subject += "<br/>" + "<b>Call status</b> : " + params.value.status + "<br/>" + "<b>Talk time</b> : " + params.value.billsec + " seconds<br/>" + "</p></div>";
-            if (params.value.status == "ANSWERED") {
-                subject += "<div>" + "<h5>Recording</h5>" + "<audio controls='controls' id='file-record-call'><source src='" + params.value.recording_file + "' type='audio/wav'></audio></div>"
-            }
-            // let fileName = params.value.recording_name.replace('WAV','ogg');
-            let fileName = params.value.recording_name;
-            setTimeout(() => {
-                // let output = {
-                //   "body": subject,
-                //   "user_id": parseInt(index.user_id),
-                //   "private": true,  
-                //   "attachments[]": {
-                //       "value": fs.createReadStream(`${dirFileTMP}/${fileName}`),
-                //       "options":{
-                //         'filename': fileName,
-                //         'contentType': 'audio/ogg'
-                //       }
-                //   }
-                // };
-                // console.log(output);
-                // console.log(output.attachments[0].content);
-                let options = {
-                    method: 'post',
-                    // body: (output),
-                    'formData': {
-                        'body': subject,
-                        'user_id': parseInt(index.user_id),
-                        // 'private': true,  
-                        'attachments[]': {
-                            // 'value': fs.createReadStream(`${dirFileTMP}/${fileName}`),
-                            'value': fs.createReadStream(`${params.value.recording_url}`),
-                            'options': {
-                                'filename': params.value.recording_name,
-                                'contentType': 'audio/wav'
-                            }
-                        }
-                    },
-                    // json: true,
-                    url: _baseAPIUrl + "api/v2/tickets/" + arrCalling[params.value.callrefid]['ticketId'] + "/notes",
-                    rejectUnauthorized: false,
-                    headers: {
-                        "Authorization": "Basic " + _baseAPIKey,
-                        // "Content-Type": "application/json",
-                        "Content-Type": "multipart/form-data"
-                    }
-                }
-                try {
-                    requestpost(options, function (err, res, body) {
-                        if (err) {
-                            console.log('ERROR UPDATE TICKET ---->', params.value.extension, err);
-                        } else {
-                            console.log(body);
-                            console.log('UPDATE TICKET SUCCESS', arrCalling[params.value.callrefid]['ticketId']);
-                            // emitData(listAgentConnect[key], encodeDataToClient({status:'success',message:'Phiếu #'+arrCalling[params.value.callrefid]['ticketId']+' vừa được cập nhật bởi CTI'}), 'messageBox'+index.user_id);
-                            emitData(listAgentConnect[key], encodeDataToClient({ status: 'success', message: 'Ticket #' + arrCalling[params.value.callrefid]['ticketId'] + ' was just updated by CTI' }), 'messageBox' + index.user_id);
-                            setTimeout(() => {
-                                delete arrCalling[params.value.callrefid];
-                                if (arrClick2call.hasOwnProperty(params.value.extension + '-' + params.value.tonumber)) delete arrClick2call[params.value.extension + '-' + params.value.tonumber];
-                            }, 500)
-                        }
-                    });
-                } catch (err) {
-                    console.log(err);
-                }
-
-            }, 1000);
-
-
-        } else {
-            console.log('CAN NOT UPDATE TICET: NOT FOUND TICKETID');
-        }
-    }
-}
 function getStateInterface(stateinterface) {
     let extension = stateinterface.split(':');
     if (extension.length > 0) {
@@ -665,23 +180,6 @@ function getStateInterface(stateinterface) {
 function encodeDataToClient(data) {
     return Buffer.from(JSON.stringify(data)).toString('base64');
 }
-// test();
-
-
-
-function logData(dataLog) {
-    dataLog = formatDate() + ' --> ' + (typeof dataLog == 'object' ? JSON.stringify(dataLog) : dataLog);
-    fs.appendFileSync('logs/asa-logs-at-' + (moment().format('YYYYMMDD')) + '.txt', dataLog + '\n', function (err) {
-        if (err) {
-            // console.log('err: ', err);
-        };
-    });
-}
-function formatDate(curDate = '') {
-    if (curDate)
-        return moment(curDate).format('YYYY-MM-DD HH:mm:ss');
-    return moment().format('YYYY-MM-DD HH:mm:ss');
-}
 function replacePhone(p) {
     var digits = p.replace(/[()-]/gi, '');
     return digits
@@ -694,71 +192,6 @@ function checkPhoneNumber(phone) {
         }
     }
     return phone;
-}
-
-setTimeout(() => {
-    // makeAttachFile("20240626-140417-out-0379275712-1719385457.245-6789.ogg",'https://rec-mipbx07.mipbx.vn/cvf.php?f=MjAyNC8wNi8yNi8yMDI0MDYyNi0xNDA0MTctb3V0LTAzNzkyNzU3MTItMTcxOTM4NTQ1Ny4yNDUtNjc4OS5XQVY=')
-    // let output = {
-    //   body: 'test',
-    //   user_id: parseInt(index.user_id),
-    //   attachments: 
-    //     [{
-    //       content: ,
-    //       filename: params.value.recording_name,
-    //       content_type: 'audio/wav',
-    //       datatype: 'audio/wav',
-    //     }]
-
-    // };
-    // let options = {
-    //   method: 'post',
-    //   formData: {
-    //     'body':'test',
-    //     'attachments[]': {
-    //       'value':fs.createReadStream(`${dirFileTMP}/20240626-134216-out-0379275712-1719384136.198-6789.WAV`),
-    //       'options':{
-    //         'filename': '20240626-134216-out-0379275712-1719384136.198-6789.WAV',
-    //         'contentType': 'audio/wav'
-    //       }
-    //     }
-    //   },
-    //   // json: true,
-    //   url: "https://mitek123.freshdesk.com/api/v2/tickets/214/reply",
-    //   rejectUnauthorized: false,
-    //   headers: {
-    //     // "Content-Type": "application/json"
-    //     "Content-Type":"multipart/form-data"
-    //     // "Content-Type":"application/x-www-form-urlencoded"
-    //   }
-    // }
-    // let requestpost = require('@cypress/request');
-    // requestpost(options, function (err, res, body) {
-    //   if(err){
-    //     // console.log('ERROR SEARCH CONTACT ---->',phone,err); 
-    //     console.log(err);
-    //   }else{
-    //     console.log(body);
-
-
-    //   }
-    // })
-    // console.log(fs.createReadStream(`${dirFileTMP}/20240626-134216-out-0379275712-1719384136.198-6789.WAV`));
-    // makeAttachFile("20240626-142500-out-0379275712-1719386700.275-6789.WAV",'https://rec-mipbx07.mipbx.vn/2024/06/26/20240626-142500-out-0379275712-1719386700.275-6789.WAV')
-}, 1000);
-function makeAttachFile(fileName, fileURL, params) {
-    let requestpost = require('@cypress/request');
-    const file = fs.createWriteStream(`${dirFileTMP}/${fileName}`);
-    requestpost(fileURL)
-        .pipe(file)
-        .on('finish', () => {
-            console.log('OK');
-            updateTicketAttachment(params);
-            return true;
-        })
-        .on('error', (err) => {
-            fs.unlink(`${dirFileTMP}/${fileName}`, () => console.log('ERROR', err));
-            return false;
-        });
 }
 
 // const arrFreshdeskCustom = {
@@ -1593,3 +1026,5 @@ async function createTicketOutboudMissCall(params) {
     //   }
     // });
 }
+// Must stay last: answers every route not declared above
+app.use(refuseUnknownRoute);

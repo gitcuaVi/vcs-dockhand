@@ -5,19 +5,16 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const http = require('node:http');
-const path = require('node:path');
-const { fork } = require('node:child_process');
+const { INTERNAL_KEY, startConnector, startServer } = require('./fixtures/connector');
 
 const API_KEY = 'FAKE-FRESHDESK-KEY';
 const TENANT_SECRET = 'FAKE-TENANT-SECRET';
 const PHONE = '0901234567';
 const OTHER_PHONE = '0912345678';
-/** Generous on purpose: loading node_modules from a bind mount can take several seconds */
-const TIMEOUT_MS = 30000;
 
 /** Config API and Freshdesk in one: /reject/ refuses every request, /notes/ only refuses adding a note */
-function replyTo(req, url) {
+function replyTo(req, server) {
+    const url = 'http://127.0.0.1:' + server.address().port;
     const config = (domain) => ({ domain: url + domain, apikey: API_KEY, queue_config: {}, fd_groupid: '1', fd_adminid: '1' });
     if (req.url === '/config') {
         return [200, {
@@ -32,63 +29,21 @@ function replyTo(req, url) {
     return [401, { code: 'invalid_credentials' }];
 }
 
-function startFakeServer() {
-    return new Promise(function (resolve) {
-        const server = http.createServer(function (req, res) {
-            const [status, body] = replyTo(req, 'http://127.0.0.1:' + server.address().port);
-            res.writeHead(status, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(body));
-        }).listen(0, '127.0.0.1', function () {
-            resolve({ server: server, url: 'http://127.0.0.1:' + server.address().port });
-        });
-    });
-}
-
-function freePort() {
-    return new Promise(function (resolve) {
-        const server = http.createServer().listen(0, '127.0.0.1', function () {
-            const port = server.address().port;
-            server.close(() => resolve(port));
-        });
-    });
-}
-
-function startConnector(script, env, execArgv) {
-    const child = fork(script, [], { cwd: path.join(__dirname, '..'), env: { ...process.env, ...env }, execArgv: execArgv || [], silent: true });
-    const connector = { child: child, log: '' };
-    child.stdout.on('data', function (chunk) { connector.log += chunk; });
-    child.stderr.on('data', function (chunk) { connector.log += chunk; });
-    connector.waitFor = async function (pattern, retry) {
-        const deadline = Date.now() + TIMEOUT_MS;
-        while (!pattern.test(connector.log)) {
-            assert.ok(Date.now() < deadline && child.exitCode === null, 'no ' + pattern + ' in the log:\n' + connector.log);
-            if (retry) await retry();
-            await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-    };
-    return connector;
-}
-
 function assertNoLeak(log) {
     assert.ok(!log.includes(API_KEY), 'the Freshdesk API key is in the log');
     assert.ok(!log.includes(TENANT_SECRET), 'the tenant secret is in the log');
+    assert.ok(!log.includes(INTERNAL_KEY), 'the internal key is in the log');
     assert.ok(!log.includes(PHONE.slice(1)) && !log.includes(OTHER_PHONE.slice(1)), 'a full phone number is in the log');
 }
 
 test('freshdesk_connector logs neither the Freshdesk API key nor full phone numbers', async function () {
-    const freshdesk = await startFakeServer();
-    const port = await freePort();
-    const connector = startConnector('freshdesk_connector.js', { SOCKET_FRESHDESK_PORT: String(port), BE_IMAGE: freshdesk.url + '/config', API_KEY_INTERNAL: 'x' });
+    const freshdesk = await startServer(replyTo);
+    const connector = await startConnector('freshdesk_connector.js', { BE_IMAGE: freshdesk.url + '/config' });
     const call = function (event, value) {
         const common = { connector_server: 'voice_server_1', starttime: '2026-12-25 10:05:00', duration: 9, callrefid: '1766640000.123', freshdesk: 'freshdesk' };
-        return fetch('http://127.0.0.1:' + port + '/call', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ event: event, value: { ...common, ...value } }),
-        });
+        return connector.request('POST', '/call', { body: { event: event, value: { ...common, ...value } } });
     };
     try {
-        await connector.waitFor(/listening on/);
         // The config is fetched at startup: repeat the first event until it has arrived
         await connector.waitFor(/EVENT ABANDON/, () => call('abandon', { queue: '20001', fromnumber: PHONE }));
         await call('abandon', { queue: '20002', fromnumber: PHONE, recording_file: 'x.wav' });
@@ -102,25 +57,20 @@ test('freshdesk_connector logs neither the Freshdesk API key nor full phone numb
         assertNoLeak(connector.log);
         assert.ok(connector.log.includes('1766640000.123'), 'the call id must stay readable');
     } finally {
-        connector.child.kill();
-        freshdesk.server.close();
+        connector.stop();
+        freshdesk.close();
     }
 });
 
 test('ami_for_connector logs neither the tenant secrets nor full phone numbers', async function () {
-    const port = await freePort();
-    const connector = startConnector(
-        'ami_for_connector.js',
-        { SOCKET_CTI_PORT: String(port), FAKE_TENANT_SECRET: TENANT_SECRET, FAKE_API_KEY: API_KEY },
-        ['--require', path.join(__dirname, 'fixtures', 'fake-pbx.js')]
-    );
+    const connector = await startConnector('ami_for_connector.js', { FAKE_TENANT_SECRET: TENANT_SECRET, FAKE_API_KEY: API_KEY }, { fakePbx: true });
     try {
         await connector.waitFor(/Webhook config loaded: webhook-1 .*2001,2002 .*20001/);
-        connector.child.send({ event: 'queuememberadded', data: { event: 'QueueMemberAdded', queue: '20001', membername: PHONE } });
+        connector.pbxEvent('queuememberadded', { event: 'QueueMemberAdded', queue: '20001', membername: PHONE });
         await connector.waitFor(/QueueMemberAdded/);
 
         assertNoLeak(connector.log);
     } finally {
-        connector.child.kill();
+        connector.stop();
     }
 });

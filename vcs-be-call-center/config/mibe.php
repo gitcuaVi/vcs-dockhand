@@ -16,6 +16,9 @@ return [
     // micti: webhook blacklist (giống SOCKET_CTI_PORT của mibe)
     'micti_cti_port' => (int) env('MICTI_CTI_PORT', 3002),
 
+    // micti: mã nội bộ gửi kèm mọi request, giống API_KEY_INTERNAL của micti
+    'micti_internal_key' => env('MICTI_API_KEY_INTERNAL', ''),
+
     // Kết nối DB tổng đài chứa bảng `sip` (mật khẩu máy nhánh WebRTC), giống PBX_ALIAS của mibe
     'pbx_connection' => env('PBX_ALIAS', 'pbx01'),
 

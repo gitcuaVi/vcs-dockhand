@@ -141,6 +141,7 @@ services:
       MICTI_HOST: micti
       MICTI_PORT: 3001
       MICTI_CTI_PORT: 3002
+      MICTI_API_KEY_INTERNAL: ${MICTI_API_KEY_INTERNAL:?đặt MICTI_API_KEY_INTERNAL}
       # Tự xử lý các API Mitek, không cần mibe
       CTI_NATIVE_MITEK_ROUTES: loginCtiCustom,call/getextensions,getQueueBySecret,getExtensionNameBySecret,integration/freshdesk/getListUsers,groupBySecret,call/getBlacklist,call/addBlacklist,call/removeBlacklist
       # WebRTC: điền khi đã có proxy WebRTC / TURN
@@ -207,7 +208,7 @@ services:
     environment:
       TZ: *tz
       NODE_ENV: production
-      # DB chứa bảng groups, group_hotline (micti chỉ đọc): cùng DB với cti-backend, mặc định cti_tplus
+      # DB chứa bảng groups, group_hotline, freshdesk_config (micti chỉ đọc): cùng DB với cti-backend, mặc định cti_tplus
       DB_HOST: ${MICTI_DB_HOST:-mariadb}
       DB_PORT: ${MICTI_DB_PORT:-3306}
       DB_USER: ${MICTI_DB_USER:-${CTI_DB_USER}}
@@ -223,7 +224,13 @@ services:
       # Đây là URL đầy đủ (code gọi request({url: BE_IMAGE})), không được để trống kẻo micti lỗi khi khởi động.
       # Chỉ dùng cho tra cứu Freshdesk tùy biến của T-Plus; trả 404 cũng không ảnh hưởng.
       BE_IMAGE: ${MICTI_BE_URL:-http://nginx-cti/api/v1/integration/freshdesk/getListConfig}
+      # Mã nội bộ: micti từ chối mọi request HTTP thiếu mã này (cti-backend và webhook nội bộ gửi kèm)
       API_KEY_INTERNAL: ${MICTI_API_KEY_INTERNAL:?đặt MICTI_API_KEY_INTERNAL}
+      # Kiểm tra token CTI khi app mở kết nối Socket.IO, giống CTI_JWT_SECRET của cti-backend
+      CTI_JWT_SECRET: ${CTI_JWT_SECRET:?đặt CTI_JWT_SECRET}
+      # Địa chỉ cổng 3001 mà app dùng. Webhook của tenant là địa chỉ này + /call thì sự kiện đi thẳng trong container kèm mã nội bộ,
+      # địa chỉ khác là hệ thống ngoài: không nhận mã
+      MICTI_PUBLIC_URL: ${MICTI_PUBLIC_URL:?đặt MICTI_PUBLIC_URL, ví dụ https://cti.<domain>}
       BASE_API_URL: ${CTI_API_URL}api/v1/
     ports:
       - "${MICTI_CTI_PORT_PUBLISH:-3001}:3001"

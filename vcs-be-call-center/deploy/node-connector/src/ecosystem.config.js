@@ -11,7 +11,8 @@ module.exports = {
       name: "ami_connector",
       script: "ami_for_connector.js",
       env: {
-        SOCKET_CTI_PORT: 3002
+        SOCKET_CTI_PORT: 3002,
+        SOCKET_FRESHDESK_PORT: 3001
       }
     }
   ]

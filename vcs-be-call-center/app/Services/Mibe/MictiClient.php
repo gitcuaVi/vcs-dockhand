@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Mibe;
 
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -13,6 +14,9 @@ use Throwable;
  */
 class MictiClient
 {
+    /** micti trả 401 cho mọi request thiếu mã nội bộ */
+    public const INTERNAL_KEY_HEADER = 'X-Internal-Key';
+
     private const RELOAD_TIMEOUT_SECONDS = 10;
 
     public function __construct(
@@ -23,6 +27,14 @@ class MictiClient
     public static function fromConfig(): self
     {
         return new self((string) config('mibe.micti_host'), (int) config('mibe.micti_port'));
+    }
+
+    /**
+     * Request tới micti, kèm mã nội bộ.
+     */
+    public static function request(int $timeoutSeconds): PendingRequest
+    {
+        return Http::timeout($timeoutSeconds)->withHeaders([self::INTERNAL_KEY_HEADER => (string) config('mibe.micti_internal_key')]);
     }
 
     /**
@@ -51,7 +63,7 @@ class MictiClient
     private function get(string $url, array $query, string $context, string $action): bool
     {
         try {
-            $response = Http::timeout(self::RELOAD_TIMEOUT_SECONDS)->accept('*/*')->get($url, $query);
+            $response = self::request(self::RELOAD_TIMEOUT_SECONDS)->accept('*/*')->get($url, $query);
             if ($response->successful()) {
                 return true;
             }

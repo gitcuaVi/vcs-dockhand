@@ -4,9 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\MitekNative;
 
+use App\Services\Mibe\MictiClient;
 use App\Services\PhoneMask;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -180,9 +180,13 @@ final class BlacklistService
     {
         $url = sprintf('%s://%s:%d/%s', config('mibe.micti_scheme', 'http'), config('mibe.micti_host'), (int) config('mibe.micti_cti_port'), $action);
         try {
-            $response = Http::timeout(self::MICTI_TIMEOUT_SECONDS)->acceptJson()->post($url, ['data' => $items]);
+            $response = MictiClient::request(self::MICTI_TIMEOUT_SECONDS)->acceptJson()->post($url, ['data' => $items]);
+            if ((int) ($response->json('code') ?? 0) === 200) {
+                return true;
+            }
+            Log::warning("[Blacklist] micti {$action} trả HTTP {$response->status()}");
 
-            return (int) ($response->json('code') ?? 0) === 200;
+            return false;
         } catch (Throwable $e) {
             Log::error("[Blacklist] Không gọi được micti {$action}: ".$e->getMessage());
 
