@@ -90,6 +90,34 @@ final class QueueCallEvidence
         }
     }
 
+    /**
+     * Lần cuối có Agent nghe máy của từng cuộc theo queue_log; không đọc được queue_log thì ghi cảnh báo và trả rỗng
+     *
+     * @param  string[]  $callIds
+     * @return array<string, int> [callid => timestamp]
+     */
+    public static function lastConnectAtOrEmpty(array $callIds): array
+    {
+        $connectedAt = [];
+        try {
+            foreach (array_chunk(array_values(array_unique($callIds)), self::QUERY_CHUNK) as $chunk) {
+                $rows = DB::connection('voice_server_1')->table('queue_log')
+                    ->whereIn('callid', $chunk)
+                    ->where('event', self::CONNECT_EVENT)
+                    ->get(['callid', 'time']);
+                foreach ($rows as $row) {
+                    $connectedAt[$row->callid] = max($connectedAt[$row->callid] ?? 0, (int) strtotime((string) $row->time));
+                }
+            }
+        } catch (\Exception $e) {
+            Log::warning('[QueueCallEvidence] Không đọc được queue_log, chỉ dựa vào CDR: '.PhoneMask::scrub($e->getMessage()));
+
+            return [];
+        }
+
+        return $connectedAt;
+    }
+
     public static function lastApp(object $leg): string
     {
         return strtolower(trim((string) ($leg->lastapp ?? '')));

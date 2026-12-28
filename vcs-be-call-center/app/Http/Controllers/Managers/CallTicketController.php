@@ -31,6 +31,7 @@ use App\Services\HistoryQueueLegs;
 use App\Services\HotdeskAgentResolver;
 use App\Services\MissedCallLock;
 use App\Services\MissedCallTenantResolver;
+use App\Services\OwnCallLegs;
 use App\Services\PhoneMask;
 use App\Services\QueueCallEvidence;
 use App\Services\RecordingConverter;
@@ -1687,14 +1688,14 @@ class CallTicketController extends Controller
     }
 
     /**
-     * Cuộc gọi có chặng với máy nhánh đang gán cho tài khoản trong token (kể cả máy được mời hội nghị / nhận chuyển).
-     * Chưa có CDR hoặc chưa có máy nhánh thì không chứng minh được nên từ chối.
+     * Cuộc gọi có chặng với máy nhánh đang gán cho tài khoản trong token (kể cả máy được mời hội nghị / nhận chuyển), không tính
+     * lượt đổ chuông mà Agent khác đã nghe thay. Chưa có CDR hoặc chưa có máy nhánh thì không chứng minh được nên từ chối.
      */
     private function ownsCall(string $uniqueId): bool
     {
         $claims = (array) request()->attributes->get(CtiAuth::CLAIMS_ATTRIBUTE, []);
 
-        return $this->callHeldByOwnAgent($uniqueId, $claims) === true;
+        return $this->callHeldByOwnAgent($uniqueId, $claims, true) === true;
     }
 
     /**
@@ -1702,9 +1703,11 @@ class CallTicketController extends Controller
      * Máy nhánh không có phiên Hotdesk nào vào lúc đó thì tính cho Agent đang được gán máy này.
      *
      * @param  array<string, mixed>  $claims
+     * @param  bool  $excludeTakenByOthers  không tính lượt đổ chuông mà Agent khác đã nghe thay. Kiểm quyền Ticket không bật: Agent lỡ
+     *                                      lượt đầu rồi được chuyển lại cuộc gọi thì khi đang nói chuyện, CDR chưa có chặng Agent nghe
      * @return bool|null true: là cuộc của Agent; false: có CDR nhưng không phải; null: chưa có CDR
      */
-    private function callHeldByOwnAgent(string $uniqueId, array $claims): ?bool
+    private function callHeldByOwnAgent(string $uniqueId, array $claims, bool $excludeTakenByOthers = false): ?bool
     {
         $identity = OwnCallScope::identity($claims);
         if ($identity['fd_user_id'] === '') {
@@ -1735,7 +1738,9 @@ class CallTicketController extends Controller
                 return $current !== '' && $legs->contains(fn (object $leg): bool => $this->legBelongsToNumbers($leg, [$current => true]));
             }
 
-            return $legs->contains($this->legHeldByAgentCheck($resolver, $identity['fd_user_id'], $identity['extension']));
+            $ownLegs = $legs->filter($this->legHeldByAgentCheck($resolver, $identity['fd_user_id'], $identity['extension']))->values();
+
+            return ($excludeTakenByOthers ? OwnCallLegs::withoutTakenByOthers($ownLegs, $conn, $tableName) : $ownLegs)->isNotEmpty();
         }
 
         return null;
@@ -6252,8 +6257,9 @@ class CallTicketController extends Controller
             $cdrRows = HistoryQueueLegs::relabel($cdrRows);
 
             // history.view_own: chỉ giữ chặng CDR mà Agent của token đang giữ máy nhánh vào lúc gọi (lọc máy nhánh ở trên chỉ thu hẹp truy vấn)
+            // và bỏ lượt đổ chuông mà Agent khác đã nghe thay
             if ($ownLegCheck !== null) {
-                $cdrRows = $cdrRows->filter($ownLegCheck)->values();
+                $cdrRows = OwnCallLegs::withoutTakenByOthers($cdrRows->filter($ownLegCheck)->values(), $conn, $tableName);
             }
 
             // 4. Nhận diện các phiên gọi đã nhấc máy (Answered Sessions) & Khử trùng lặp Sub-CDR theo LinkedID
