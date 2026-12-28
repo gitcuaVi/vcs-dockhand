@@ -23,6 +23,17 @@ final class AuxReasonDefaults
     ];
 
     /**
+     * Khóa gộp lý do trong báo cáo: mã danh mục (LUNCH, wc...) quy về chữ hoa; lý do là chữ có dấu (vd. "Tạm dừng")
+     * giữ nguyên, vì strtoupper chỉ đổi chữ không dấu và làm hỏng chữ hiển thị.
+     */
+    public static function reportKey(string $reasonName): string
+    {
+        $name = trim($reasonName);
+
+        return mb_check_encoding($name, 'ASCII') ? strtoupper($name) : $name;
+    }
+
+    /**
      * Thêm danh mục mặc định nếu tenant chưa có lý do nào; tenant đã có danh mục thì giữ nguyên.
      */
     public static function ensureForTenant(int $tenantId): void

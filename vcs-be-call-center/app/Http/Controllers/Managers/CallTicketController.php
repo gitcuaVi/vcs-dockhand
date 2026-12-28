@@ -20,6 +20,7 @@ use App\Services\AgentStatusDayReport;
 use App\Services\AgentStatusWindowReport;
 use App\Services\Ami\AmiAction;
 use App\Services\AsteriskAmiService;
+use App\Services\AuxReasonDefaults;
 use App\Services\CallbackCaseStore;
 use App\Services\CallFlowService;
 use App\Services\CallReportService;
@@ -2308,6 +2309,17 @@ class CallTicketController extends Controller
         return ['note_id' => null, 'rate_limited_for' => $domain !== '' ? FreshdeskApi::rateLimitedFor($domain) : 0];
     }
 
+    /** Mã Private Note cuộc gọi đã có trên đúng Ticket này (null = chưa có) */
+    private function existingNoteId(string $uniqueId, string $ticketId, ?int $tenantId): ?string
+    {
+        $noteId = CallTicketAssociation::where('call_uniqueid', $uniqueId)
+            ->when($tenantId !== null, fn ($q) => $q->where('tenant_id', $tenantId))
+            ->where('ticket_id', $ticketId)
+            ->value('freshdesk_note_id');
+
+        return empty($noteId) ? null : (string) $noteId;
+    }
+
     private function addRecordingNoteToTicket($ticketId, $uniqueId, Request $request, $directRecordingUrl = null, ?int $tenantId = null)
     {
         $converter = new RecordingConverter;
@@ -2365,6 +2377,17 @@ class CallTicketController extends Controller
             } else {
                 $conversion = null;
                 \Log::info("[CallTicket] Cuộc gọi {$uniqueId} chưa có OGG, tiếp tục tạo Private Note thông tin cuộc gọi không kèm file đính kèm.");
+            }
+
+            // Cuộc đã có Note trên đúng Ticket này và lần này không có ghi âm để bổ sung -> không ghi lặp
+            // (yêu cầu có thể bị trình duyệt / proxy tự gửi lại khi kết nối đứt)
+            if ($conversion === null) {
+                $noteIdOnTicket = $this->existingNoteId($uniqueId, (string) $ticketId, $tenantId);
+                if ($noteIdOnTicket !== null) {
+                    \Log::info("[CallTicket] Cuộc gọi {$uniqueId} đã có Private Note {$noteIdOnTicket} trên ticket #{$ticketId}, không ghi lặp.");
+
+                    return $noteIdOnTicket;
+                }
             }
 
             // 4. Tạo nội dung Private Note (luôn có đầy đủ thông tin cuộc gọi)
@@ -8232,7 +8255,7 @@ class CallTicketController extends Controller
                 $status = (string) $row->status;
                 $agents[$id]['total_seconds'] += $seconds;
                 $agents[$id]['by_status'][$status] = ($agents[$id]['by_status'][$status] ?? 0) + $seconds;
-                $reason = strtoupper(trim((string) $row->reason_name));
+                $reason = AuxReasonDefaults::reportKey((string) $row->reason_name);
                 if ($status === 'UNAVAILABLE' && $reason !== '') {
                     $agents[$id]['by_reason'][$reason] = ($agents[$id]['by_reason'][$reason] ?? 0) + $seconds;
                     $reasonCodesInData[$reason] = true;

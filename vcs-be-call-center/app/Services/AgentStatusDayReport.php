@@ -57,7 +57,7 @@ final class AgentStatusDayReport
                 $status = (string) $row->status;
                 $day['total_seconds'] += $seconds;
                 $day['by_status'][$status] = ($day['by_status'][$status] ?? 0) + $seconds;
-                $reason = strtoupper(trim((string) $row->reason_name));
+                $reason = AuxReasonDefaults::reportKey((string) $row->reason_name);
                 if ($status === 'UNAVAILABLE' && $reason !== '') {
                     $day['by_reason'][$reason] = ($day['by_reason'][$reason] ?? 0) + $seconds;
                 }
