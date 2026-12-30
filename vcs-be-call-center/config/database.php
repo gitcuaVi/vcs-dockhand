@@ -62,6 +62,8 @@ return [
             'prefix_indexes' => true,
             // Tắt strict như kết nối mariadb: MySQL 8 mặc định bật ONLY_FULL_GROUP_BY mà truy vấn chép từ mibe không hợp
             'strict' => false,
+            // Mặc định của MariaDB (REPEATABLE READ) khóa cả khoảng trống trong chỉ mục: nhiều Agent cùng ghi thì chặn nhau (lỗi 1213)
+            'isolation_level' => 'READ COMMITTED',
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
@@ -83,6 +85,8 @@ return [
             'prefix_indexes' => true,
             // Tắt strict như mibe: các truy vấn chép từ mibe dựa trên sql_mode không ONLY_FULL_GROUP_BY
             'strict' => false,
+            // Mặc định của MariaDB (REPEATABLE READ) khóa cả khoảng trống trong chỉ mục: nhiều Agent cùng ghi thì chặn nhau (lỗi 1213)
+            'isolation_level' => 'READ COMMITTED',
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
                 Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),

@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\CallFlowSession;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -30,6 +31,9 @@ class CallFlowService
 
     // Tìm phiên hội nghị đang mở của máy được mời trong khoảng này (một cuộc gọi hội nghị không kéo dài hơn)
     const CONFERENCE_PARTICIPANT_LOOKUP_HOURS = 4;
+
+    // Mỗi cuộc gọi một khóa khi ghi call_flow_sessions (NamedLock)
+    const CALL_FLOW_LOCK = 'cti_call_flow_';
 
     /**
      * Kết quả chuyển trực tiếp theo CDR của cùng linkedid: máy đích có nghe máy hay không.
@@ -246,24 +250,11 @@ class CallFlowService
         $tenantId = ! empty($extra['tenant_id']) ? (int) $extra['tenant_id'] : 1;
         $ticketId = ! empty($extra['ticket_id']) ? trim((string) $extra['ticket_id']) : null;
 
-        return DB::transaction(function () use ($flowType, $canonicalCallId, $fromExt, $toExt, $customerPhone, $status, $extra, $tenantId, $rootCallId, $currentLegId, $customerCallId, $ticketId) {
+        return NamedLock::run(self::CALL_FLOW_LOCK, $tenantId.':'.$rootCallId, static fn () => DB::transaction(function () use ($flowType, $canonicalCallId, $fromExt, $toExt, $customerPhone, $status, $extra, $tenantId, $rootCallId, $currentLegId, $customerCallId, $ticketId) {
             // Tìm session hiện có theo tenant và các Call ID thực tế
             $searchIds = array_values(array_unique(array_filter([$rootCallId, $canonicalCallId, $customerCallId, $currentLegId])));
 
-            /** @var CallFlowSession|null $session */
-            $session = null;
-            if (! empty($searchIds)) {
-                $session = CallFlowSession::where('tenant_id', $tenantId)
-                    ->where(function ($q) use ($searchIds) {
-                        $q->whereIn('root_call_id', $searchIds)
-                            ->orWhereIn('canonical_call_uniqueid', $searchIds)
-                            ->orWhereIn('customer_call_id', $searchIds)
-                            ->orWhereIn('current_leg_id', $searchIds);
-                    })
-                    ->lockForUpdate()
-                    ->orderBy('id', 'desc')
-                    ->first();
-            }
+            $session = self::lockLatestSession($tenantId, $searchIds);
 
             if ($session) {
                 // Cập nhật session hiện có: Không cho dữ liệu rỗng ghi đè dữ liệu đúng đã có
@@ -376,7 +367,7 @@ class CallFlowService
             Log::info("[CallFlowService::recordFlow] Tạo mới session #{$session->id} (tenant: {$tenantId}) - type: {$flowType}, root: {$rootCallId}, from: {$fromExt} -> to: {$toExt}, owner: {$ownerExt}, status: {$status}");
 
             return $session;
-        });
+        }));
     }
 
     /**
@@ -1323,71 +1314,17 @@ class CallFlowService
             ];
         }
 
-        return DB::transaction(function () use ($rootCallId, $legId, $agentExt, $localFlowType, $customerPhone, $tenantId, $wrapupTrigger, $callStartTime) {
-            // Tra cứu phiên trong call_flow_sessions
-            $cleanRoot = (! empty($rootCallId) && ! self::isPlaceholderCallId($rootCallId)) ? $rootCallId : null;
-            $cleanLeg = (! empty($legId) && ! self::isPlaceholderCallId($legId)) ? $legId : null;
-            $searchIds = array_values(array_unique(array_filter([$cleanRoot, $cleanLeg])));
+        $cleanRoot = (! empty($rootCallId) && ! self::isPlaceholderCallId($rootCallId)) ? $rootCallId : null;
+        $cleanLeg = (! empty($legId) && ! self::isPlaceholderCallId($legId)) ? $legId : null;
 
-            // Mở rộng searchIds từ CDR nếu có LinkedID & Chuẩn hóa về linkedid (Mục 5)
-            $canonicalLinkedId = null;
-            $allCdrLegs = collect([]);
-            if (! empty($searchIds)) {
-                $connections = ['asteriskcdrdb', 'pbx01'];
-                foreach ($connections as $conn) {
-                    try {
-                        $tableName = ($conn === 'pbx01') ? 'asteriskcdrdb.cdr' : 'cdr';
-                        $linkedRows = DB::connection($conn)->table($tableName)
-                            ->where(function ($q) use ($searchIds) {
-                                $q->whereIn('uniqueid', $searchIds)
-                                    ->orWhereIn('linkedid', $searchIds);
-                            })
-                            ->select('uniqueid', 'linkedid', 'src', 'dst', 'channel', 'dstchannel', 'disposition', 'billsec', 'calldate')
-                            ->orderBy('calldate', 'desc')
-                            ->get();
+        // Tra CDR của tổng đài TRƯỚC khi mở giao dịch: giao dịch chỉ gồm các câu lệnh trên CSDL của CTI, giữ khóa ngắn nhất
+        [$searchIds, $canonicalLinkedId, $allCdrLegs] = self::expandCallIdsFromCdr(array_values(array_unique(array_filter([$cleanRoot, $cleanLeg]))));
+        if ($canonicalLinkedId && (empty($rootCallId) || self::isPlaceholderCallId($rootCallId) || $rootCallId !== $canonicalLinkedId)) {
+            $rootCallId = $canonicalLinkedId;
+        }
 
-                        if ($linkedRows->isNotEmpty()) {
-                            $allCdrLegs = $linkedRows;
-                            foreach ($linkedRows as $r) {
-                                $u = trim((string) $r->uniqueid);
-                                $l = trim((string) $r->linkedid);
-                                if ($u) {
-                                    $searchIds[] = $u;
-                                }
-                                if ($l) {
-                                    $searchIds[] = $l;
-                                    if (! $canonicalLinkedId) {
-                                        $canonicalLinkedId = $l;
-                                    }
-                                }
-                            }
-                            $searchIds = array_values(array_unique(array_filter($searchIds)));
-                            break;
-                        }
-                    } catch (\Throwable $e) {
-                        Log::debug("[CallFlowService::decideWrapup] CDR expansion notice {$conn}: ".$e->getMessage());
-                    }
-                }
-            }
-
-            if ($canonicalLinkedId && (empty($rootCallId) || self::isPlaceholderCallId($rootCallId) || $rootCallId !== $canonicalLinkedId)) {
-                $rootCallId = $canonicalLinkedId;
-            }
-
-            /** @var CallFlowSession|null $session */
-            $session = null;
-            if (! empty($searchIds)) {
-                $session = CallFlowSession::where('tenant_id', $tenantId)
-                    ->where(function ($q) use ($searchIds) {
-                        $q->whereIn('root_call_id', $searchIds)
-                            ->orWhereIn('canonical_call_uniqueid', $searchIds)
-                            ->orWhereIn('customer_call_id', $searchIds)
-                            ->orWhereIn('current_leg_id', $searchIds);
-                    })
-                    ->lockForUpdate()
-                    ->orderBy('id', 'desc')
-                    ->first();
-            }
+        return NamedLock::run(self::CALL_FLOW_LOCK, $tenantId.':'.($canonicalLinkedId ?: ($cleanRoot ?: $cleanLeg)), static fn () => DB::transaction(function () use ($rootCallId, $legId, $agentExt, $localFlowType, $customerPhone, $tenantId, $wrapupTrigger, $callStartTime, $searchIds, $canonicalLinkedId, $allCdrLegs) {
+            $session = self::lockLatestSession($tenantId, $searchIds);
 
             // Kiểm tra toàn bộ các leg cùng linkedid để phát hiện chuyển máy (Transfer) hoặc leg đang active (Mục 5)
             if ($allCdrLegs->isNotEmpty()) {
@@ -1709,6 +1646,67 @@ class CallFlowService
                 'call_context' => self::formatCallContext($session),
                 'existing_ticket' => $existingTicket,
             ];
-        });
+        }));
+    }
+
+    /**
+     * Phiên mới nhất khớp một trong các mã cuộc gọi, đã khóa để ghi. Tìm bằng câu đọc thường rồi chỉ khóa đúng dòng đó theo
+     * khóa chính: khóa theo điều kiện lọc có thể quét và chờ phiên của cuộc gọi khác
+     *
+     * @param  list<string>  $callIds
+     */
+    private static function lockLatestSession(int $tenantId, array $callIds): ?CallFlowSession
+    {
+        if ($callIds === []) {
+            return null;
+        }
+        $id = CallFlowSession::where('tenant_id', $tenantId)
+            ->where(function ($q) use ($callIds) {
+                $q->whereIn('root_call_id', $callIds)
+                    ->orWhereIn('canonical_call_uniqueid', $callIds)
+                    ->orWhereIn('customer_call_id', $callIds)
+                    ->orWhereIn('current_leg_id', $callIds);
+            })
+            ->max('id');
+
+        return $id === null ? null : CallFlowSession::whereKey($id)->lockForUpdate()->first();
+    }
+
+    /**
+     * Từ các mã cuộc gọi app gửi lên, tra CDR để lấy mọi chặng cùng linkedid (Mục 5)
+     *
+     * @param  list<string>  $callIds
+     * @return array{0: list<string>, 1: string|null, 2: Collection} [mọi mã của cuộc gọi, linkedid chuẩn, các chặng CDR]
+     */
+    private static function expandCallIdsFromCdr(array $callIds): array
+    {
+        if ($callIds === []) {
+            return [[], null, collect()];
+        }
+        foreach (['asteriskcdrdb', 'pbx01'] as $conn) {
+            try {
+                $linkedRows = DB::connection($conn)->table($conn === 'pbx01' ? 'asteriskcdrdb.cdr' : 'cdr')
+                    ->where(function ($q) use ($callIds) {
+                        $q->whereIn('uniqueid', $callIds)
+                            ->orWhereIn('linkedid', $callIds);
+                    })
+                    ->select('uniqueid', 'linkedid', 'src', 'dst', 'channel', 'dstchannel', 'disposition', 'billsec', 'calldate')
+                    ->orderBy('calldate', 'desc')
+                    ->get();
+            } catch (\Throwable $e) {
+                Log::debug("[CallFlowService::decideWrapup] CDR expansion notice {$conn}: ".$e->getMessage());
+
+                continue;
+            }
+            if ($linkedRows->isEmpty()) {
+                continue;
+            }
+            $ids = $linkedRows->flatMap(static fn ($row): array => [trim((string) $row->uniqueid), trim((string) $row->linkedid)]);
+            $canonical = $linkedRows->map(static fn ($row): string => trim((string) $row->linkedid))->first(static fn (string $id): bool => (bool) $id);
+
+            return [array_values(array_unique(array_filter([...$callIds, ...$ids]))), $canonical, $linkedRows];
+        }
+
+        return [$callIds, null, collect()];
     }
 }

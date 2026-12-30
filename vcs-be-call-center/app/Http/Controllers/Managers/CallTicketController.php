@@ -31,6 +31,7 @@ use App\Services\HistoryQueueLegs;
 use App\Services\HotdeskAgentResolver;
 use App\Services\MissedCallLock;
 use App\Services\MissedCallTenantResolver;
+use App\Services\NamedLock;
 use App\Services\OwnCallLegs;
 use App\Services\PhoneMask;
 use App\Services\QueueCallEvidence;
@@ -7510,6 +7511,9 @@ class CallTicketController extends Controller
      */
     const AUX_REASON_OTHER = 'OTHER';
 
+    /** Mỗi Agent một khóa khi ghi agent_status_logs (NamedLock) */
+    const AGENT_STATUS_LOCK = 'cti_agent_status_';
+
     /**
      * Thời gian lưu thông tin nơi đang giữ Softphone và lần cuối mỗi phiên Softphone còn hoạt động (phút - Laravel 5.4)
      */
@@ -7728,10 +7732,10 @@ class CallTicketController extends Controller
         $this->markSoftphoneSessionSeen($group->id, $fdUserId, $sessionKey);
 
         try {
-            $result = DB::transaction(function () use ($group, $fdUserId, $agentName, $extension, $sessionKey, $status, $reasonName, $reasonNote, $callId, $occurredAt) {
+            $result = NamedLock::run(self::AGENT_STATUS_LOCK, $group->id.':'.$fdUserId, fn () => DB::transaction(function () use ($group, $fdUserId, $agentName, $extension, $sessionKey, $status, $reasonName, $reasonNote, $callId, $occurredAt) {
+                // Tìm dòng đang mở bằng câu đọc thường, chỉ khóa theo khóa chính: khóa theo điều kiện lọc có thể quét và chờ dòng của Agent khác
                 $openRows = DB::table('agent_status_logs')
-                    ->where('tenant_id', $group->id)
-                    ->where('fd_user_id', $fdUserId)
+                    ->whereIn('id', $this->openStatusRowIds($group->id, $fdUserId))
                     ->whereNull('ended_at')
                     ->orderBy('id', 'desc')
                     ->lockForUpdate()
@@ -7791,7 +7795,7 @@ class CallTicketController extends Controller
                 ]);
 
                 return ['id' => $newId, 'changed' => true];
-            });
+            }));
 
             // Nơi đang giữ Softphone ghi OFFLINE = phiên Hotdesk của nó kết thúc, Softphone sẽ đổi sang mã phiên mới:
             // bỏ cờ "bận" của mã cũ để mã mới giành lại được ngay. Nếu không, trình duyệt chưa gửi previous_session_key
@@ -7946,8 +7950,7 @@ class CallTicketController extends Controller
                 return;
             }
             $updated = DB::table('agent_status_logs')
-                ->where('tenant_id', $tenantId)
-                ->where('fd_user_id', $fdUserId)
+                ->whereIn('id', $this->openStatusRowIds($tenantId, $fdUserId))
                 ->where('hotdesk_session_key', $sessionKey)
                 ->whereNull('ended_at')
                 ->update(['last_seen_at' => Carbon::now()->format('Y-m-d H:i:s')]);
@@ -7958,6 +7961,21 @@ class CallTicketController extends Controller
         } catch (\Throwable $e) {
             \Log::warning('[CallTicketController@persistSoftphoneSeen] Không ghi được last_seen_at: '.$e->getMessage());
         }
+    }
+
+    /**
+     * Mã các dòng trạng thái đang mở của Agent, đọc không khóa
+     *
+     * @return list<int>
+     */
+    private function openStatusRowIds($tenantId, $fdUserId): array
+    {
+        return DB::table('agent_status_logs')
+            ->where('tenant_id', $tenantId)
+            ->where('fd_user_id', $fdUserId)
+            ->whereNull('ended_at')
+            ->pluck('id')
+            ->all();
     }
 
     /**
